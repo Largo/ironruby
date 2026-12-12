@@ -129,6 +129,65 @@ namespace IronRuby.Runtime.Jit {
             return EmitReceiverSiteCall(node, argc, null, null, use, out type);
         }
 
+        // IR_JIT_SELF_SITES=0: a self call of a method with no typed body to bind declines the caller (JitStub.FindCallee), as
+        // before EmitSelfSiteCall
+        internal static readonly bool SelfSites = Environment.GetEnvironmentVariable("IR_JIT_SELF_SITES") != "0";
+
+        /// <summary>
+        /// `m(a, ...)' or `self.m(a, ...)', m a Ruby method of the receiver with no typed body to bind (JitCallee.Unbound: declined,
+        /// or not compiled after the caller has waited for it - CD's RedBlackTree#put calls right_rotate in one case of four):
+        /// through m's site as the generic body calls it (JitSelfCallSite.Invoke), where a call that may run Ruby code may be
+        /// (RubyCall) - the end of a statement of a body that resumes, or the body's value. The next statement checks the world
+        /// and resumes in the interpreter if it moved, or if the call asked for the caller's scope and was made with one of the
+        /// typed locals (JitCallScope.Made). Its value is an object. Null where it may not be made so.
+        /// </summary>
+        private MSA.Expression EmitSelfSiteCall(MethodCall/*!*/ node, int argc, out JT type) {
+            type = JT.None;
+            if (!SelfSites || _ast == null || _loop != null || _supplied >= 0 || node.Block != null || !_refinements.IsEmpty ||
+                argc > JitSelfCallSite.MaxArity || _constantScope == null || JitSelfCallSite.AskedForScope(node)) {
+                return null;
+            }
+            for (int i = 0; i < argc; i++) {
+                var arg = node.Arguments.Expressions[i];
+                if (arg is SplattedArgument || arg is HashConstructor) { return null; }
+            }
+            if (node == _rubyArgumentAllowed) { return null; }
+            if (_valueReturned == null) { ClassifyResultUses(); }
+            bool returned = _valueReturned.Contains(node);
+            if (!returned && !StatementEnds.Contains(node)) { return null; }
+            // (a body that resumes may: it is compiled so too, TryCompile)
+            if (!returned && !_interp) { _bailWouldResume = true; return null; }
+
+            var variables = new List<MSA.ParameterExpression>();
+            var body = new List<MSA.Expression>();
+            var boxed = new MSA.Expression[argc];
+            for (int i = 0; i < argc; i++) {
+                JT at;
+                var a = Emit(node.Arguments.Expressions[i], out at);
+                if (at == JT.None || at == JT.Never) { throw Bail("call " + node.MethodName + " with an argument of no value"); }
+                var temp = Ast.Variable(typeof(object), "#arg" + i);
+                variables.Add(temp);
+                body.Add(Ast.Assign(temp, Coerce(a, at, JT.Obj)));
+                boxed[i] = temp;
+            }
+            // the call runs code this body knows nothing of
+            RubyCall(node);
+            _pure = false;
+            _effectNotOnSelf = true;
+            MSA.Expression[] liveValues;
+            var site = NewCallSite(node, argc, false, out liveValues);
+            if (_madeScope == null) { _madeScope = Ast.Variable(typeof(JitCallScope), "#madeScope"); }
+            _madeScopeSet = _receiverSiteScope = true;
+            body.Add(Ast.Assign(_madeScope, Ast.New(typeof(JitCallScope))));
+            body.Add(HelperCall(node, typeof(JitSelfCallSite).GetMethod("Invoke"), Ast.Constant(site), Ast.Constant(_constantScope, typeof(RubyScope)),
+                _self, Ast.NewArrayInit(typeof(object), boxed), Ast.NewArrayInit(typeof(object), liveValues), _madeScope));
+            if (JitRuntime.Verbose) {
+                Console.Error.WriteLine("[jit]   self site call {0}/{1} from {2}", node.MethodName, argc, _ast.Name);
+            }
+            type = JT.Obj;
+            return Ast.Block(typeof(object), variables, body);
+        }
+
         // a call on a parameter deopts if the parameter's class is not the one the profile saw (JitCode.ReceiverGuardOnArgument)
         private bool _receiverGuardOnArgument;
 

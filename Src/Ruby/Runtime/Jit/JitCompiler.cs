@@ -2317,6 +2317,12 @@ namespace IronRuby.Runtime.Jit {
         /// </summary>
         internal static readonly bool AttrChains = Environment.GetEnvironmentVariable("IR_JIT_ATTR_CHAINS") != "0";
 
+        // A chain of attr_reader reads, and a local nothing samples, taken for an object of a Ruby class where the profile has
+        // no sample of it (CD's RedBlackTree#put): `equal?', `==' and `!=' on a chain, and `equal?' on such a local, are
+        // IsIdentical's, and an attribute read of one after the first effect is TryReadAttr's fallback read.
+        // IR_JIT_CHAIN_OBJECTS=0 bails out of both, as before.
+        internal static readonly bool ChainObjects = AttrChains && Environment.GetEnvironmentVariable("IR_JIT_CHAIN_OBJECTS") != "0";
+
         /// <summary>
         /// `a.b.c': a call without arguments or a block on self, an instance variable, a local or another such call, at
         /// most four deep - what TrySample can sample and EmitMethodAttrRead can read, if the profile finds readers.
@@ -3875,6 +3881,11 @@ namespace IronRuby.Runtime.Jit {
             // a typed body which could not be made part of this one.
             if (_callees != null && (node.Target == null || node.Target is SelfReference)) {
                 var callee = _callees(node.MethodName, argc);
+                if (callee == JitCallee.Unbound) {
+                    var site = EmitSelfSiteCall(node, argc, out type);
+                    if (site != null) { return site; }
+                    callee = null;
+                }
                 if (callee != null) {
                     // a callee that resumes and is typed: where its value does not fit, only where it is dropped or returned
                     if (!JitResumeInterp.ThrowsResumeResult(callee.Code)) { return EmitDirectCall(node, callee, argc, out type); }
@@ -4163,6 +4174,17 @@ namespace IronRuby.Runtime.Jit {
                     // x = self or a node walked to): IsIdentical checks the receiver's `==' and deopts where it is not
                     // BasicObject's, as for a profiled one.
                     if (observed == null && JitRuntime.InlineUnsampled && IsLocalObject(node.Target)) { observed = typeof(RubyObject); }
+                    // `x.parent.equal?(x.parent.parent.left)' (CD's RedBlackTree#put): a chain of attr_reader reads
+                    // (IsAttrChain), whose value is what an accessor holds; IsIdentical deopts where its class's method is
+                    // not BasicObject's, as for a local above. IR_JIT_CHAIN_OBJECTS=0 refuses it, as before.
+                    // So is `x.equal?(@root)' on a local of the method nothing samples (x = insertion_result.new_node): only
+                    // `equal?', which hardly any class redefines, so that a local holding numbers or strings does not deopt
+                    // on every call through a redefined `=='.
+                    if (observed == null && ChainObjects && JitRuntime.InlineUnsampled && (node.Target is MethodCall &&
+                        IsAttrChain((MethodCall)node.Target, 1) || node.MethodName == "equal?" && node.Target is LocalVariable &&
+                        ((LocalVariable)node.Target).DefinitionLexicalDepth == _scopeDepth)) {
+                        observed = typeof(RubyObject);
+                    }
                     // `:on_nl == tk[:kind]', `options[:domain] == :both': a Symbol literal on either side. Symbol#== is
                     // identity; the other side, when it is the receiver, is taken to be a Symbol as well, which IsIdentical
                     // checks (its class's `==' BasicObject's or Symbol's), deopting for anything else (IsSymbolComparison).

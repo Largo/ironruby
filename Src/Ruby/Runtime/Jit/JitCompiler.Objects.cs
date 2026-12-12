@@ -2012,10 +2012,16 @@ namespace IronRuby.Runtime.Jit {
                 // A local nothing samples (UnsampledAttrVariable): ReadSelfAttr binds to whatever class the object has
                 // and deopts unless the name is the same variable's reader there. Its value is an object.
                 string name = UnsampledAttrVariable(target, node.MethodName, false);
-                if (name == null || CanFallBack(target)) { return null; }
+                // After the first effect (-X:JITResume) it is the fallback read the sampled one makes below: TryReadAttr binds
+                // to the class it meets and calls the method where that is not the variable's reader (IR_JIT_CHAIN_OBJECTS).
+                if (name == null || CanFallBack(target) && !ChainObjects) { return null; }
                 NoteUnsampledObject(target as LocalVariable);
                 JT lt;
                 var localReceiver = Coerce(Emit(target, out lt), lt, JT.Obj);
+                if (CanFallBack(target)) {
+                    type = JT.Obj;
+                    return EmitFallbackRead(node, localReceiver, name);
+                }
                 _canDeopt = true;
                 type = JT.Obj;
                 return Ast.Call(JitRuntime.M("ReadSelfAttr"), Ast.Constant(_context), localReceiver,
@@ -2124,7 +2130,13 @@ namespace IronRuby.Runtime.Jit {
                         using (cls.Context.ClassHierarchyLocker()) {
                             defined = cls.TryGetDefinedMethod(name, out own);
                         }
-                        if (defined && !(own is RubyLibraryMethodInfo)) { return null; }
+                        // a private method (the prelude's Random#left) is no evidence either way: an explicit receiver never
+                        // reaches it; nor is a CLR member (DictionaryEntry#key), whose objects are no Ruby objects. Either
+                        // class's object is met by the read's class check, and deopts (IR_JIT_CHAIN_OBJECTS).
+                        if (defined && !(own is RubyLibraryMethodInfo) &&
+                            !(ChainObjects && (own.IsPrivate || own is RubyMethodGroupInfo || own is RubyFieldInfo || own is RubyEventInfo))) {
+                            return null;
+                        }
                     }
                     continue;
                 }

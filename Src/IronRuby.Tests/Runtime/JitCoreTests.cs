@@ -1709,5 +1709,202 @@ hot again after the redefinitions                                => [:black, :re
             int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
             Assert(specializedHere >= 5, System.String.Format("methods specialized: {0} (expected at least 5)", specializedHere));
         }
+        /// <summary>
+        /// Self calls of a method with no typed body to bind, made through their site at the end of a statement of a body that
+        /// resumes (IR_JIT_SELF_SITES), with what CD's RedBlackTree#put needs around them (IR_JIT_CHAIN_OBJECTS): identity on
+        /// a chain of readers and on a local nothing samples, and its attribute reads after the first effect. The callee
+        /// recurses into the caller, raises, throws, writes what the caller reads next and returns a value the caller drops
+        /// (Util/jit-self-site-matrix.rb has the rows that redefine methods, which warn under -w).
+        /// </summary>
+        public void JitCore_SelfSites1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+def t(label)
+  print label.ljust(64), ' => '
+  begin
+    v = yield
+    puts ""#{v.inspect} (#{v.class})""
+  rescue Exception => e
+    puts ""#{e.class}: #{e.message.sub(/ for an instance of .*| for #<.*/, '')}""
+  end
+end
+
+N = 2000
+
+class SNode
+  attr_accessor :parent, :left, :right, :color, :num
+  def initialize(num, color = :red); @num = num; @color = color; @parent = nil; @left = nil; @right = nil; end
+  def inspect = ""S#{@num}""
+end
+
+class Ins
+  attr_reader :node, :fresh
+  def initialize(node, fresh); @node = node; @fresh = fresh; end
+end
+
+# What STree#odd does when it logs, chosen by $mode, which (unlike a redefinition of odd) moves no method version:
+# the compiled put that called odd is still the one running when odd returns.
+$mode = nil
+module Hook
+  def self.run(tree, k)
+    case $mode
+    when :raise then raise ArgumentError, ""from odd""
+    when :throw then throw :out, [:thrown, k]
+    when :count then tree.instance_variable_set(:@count, 1000)
+    when :root then tree.instance_variable_set(:@root, SNode.new(:other, :red))
+    end
+  end
+end
+
+# the tree's log: what odd appends to it runs the hook, which keeps odd itself a method the screen takes
+class Log < Array
+  def initialize(tree); super(); @tree = tree; end
+  def <<(x)
+    Hook.run(@tree, x[1]) if x.is_a?(Array) && x[0] == :odd
+    super
+  end
+end
+
+class STree
+  attr_reader :root, :log
+  def initialize; @root = nil; @log = Log.new(self); @count = 0; end
+
+  def note(x) = (@log << x)
+  def note2(a, b) = (@log << [a, b])
+  def bump = (@count += 1)
+  def count = @count
+
+  # cold: called on a rare branch, so it has no typed body when the callers compile and is called through its site;
+  # it calls put again for a num below -5 (recursion through the site)
+  def odd(k)
+    @log << [:odd, k]
+    put(-k) if k < -5
+    :odd
+  end
+  def odd2(k) = [:odd2, k]
+
+  def insert(k)
+    y = nil
+    x = @root
+    while x
+      y = x
+      x = k < x.num ? x.left : x.right
+    end
+    z = SNode.new(k)
+    z.parent = y
+    if y.nil?
+      @root = z
+    elsif k < y.num
+      y.left = z
+    else
+      y.right = z
+    end
+    Ins.new(z, true)
+  end
+
+  # the shape of CD's put: a self call that binds, reads through chains, identity on them, a self call through its site
+  def put(k)
+    ins = insert(k)
+    return nil unless ins.fresh
+    x = ins.node
+    while !x.equal?(@root) && x.parent.color == :red
+      if x.parent.equal?(x.parent.parent && x.parent.parent.left)
+        note(x.num)
+        x.parent.color = :black
+        x = x.parent
+      else
+        note2(x.num, x.parent.num)
+        x.parent.color = :black
+        x = x.parent
+      end
+    end
+    @root.color = :black
+    odd(k) if k < 0
+    bump
+    x.num
+  end
+
+  # the call through the site is the body's value
+  def last(k) = (k < 0 ? odd2(k) : k)
+
+  def down(n)
+    return 0 if n == 0
+    r = again(n - 1)
+    r + 1
+  end
+  def again(n) = down(n)
+end
+
+# the methods hot again, under what the classes are now: a redefinition sends the compiled bodies back to profiling
+def heat
+  s = STree.new
+  N.times { |k| s.put((k % 300 == 7) ? -(k % 5) - 1 : (k * 7919) % 1000); s.last(k) }
+  s.down(3)
+  nil
+end
+
+# a row for each $mode: put hot, then put(-1) runs odd in that mode
+def mode_row(mode)
+  heat
+  s = STree.new; s.put(5); s.put(3)
+  $mode = mode
+  r = begin
+    catch(:out) { s.put(-1) }
+  rescue Exception => e
+    [e.class, e.message.sub(/ for an instance of .*| for #<.*/, '')]
+  end
+  $mode = nil
+  [r, s.count, s.root.color, s.log.last, (s.put(-4) rescue $!.class), s.count]
+end
+
+tree = STree.new
+N.times { |k| num = (k % 300 == 7) ? -(k % 5) - 1 : (k * 7919) % 1000; tree.put(num); tree.last(num) }
+tree.down(3)
+
+t('the tree after the hot loop') { [tree.root, tree.count, tree.log.size, tree.root.color] }
+t('put, a fresh num and an old one') { s = STree.new; [s.put(5), s.put(3), s.put(3), s.put(8), s.put(-1), s.put(-2), s.log, s.count] }
+t('recursion through the site: put, odd, put') { s = STree.new; s.put(5); [s.put(-7), s.put(-9), s.log, s.count] }
+t('the value of a call through its site is the body\'s') { s = STree.new; [s.last(-3), s.last(4), s.log] }
+t('recursion through a site, five deep') { STree.new.down(5) }
+
+t('the callee raises') { mode_row(:raise) }
+t('the callee throws past the caller') { mode_row(:throw) }
+t('the callee writes an ivar the caller reads after it') { mode_row(:count) }
+t('the callee replaces the root the caller compared with') { mode_row(:root) }
+
+t('identity on a chain: nil, an Integer, a node') {
+  s = STree.new; s.put(5)
+  a = SNode.new(1); a.parent = SNode.new(2); a.parent.parent = SNode.new(3); a.parent.parent.left = a.parent
+  b = SNode.new(4); b.parent = 7
+  c = SNode.new(6)
+  [a.parent.equal?(a.parent.parent.left), (b.parent.equal?(7)), c.parent.equal?(nil)]
+}
+t('a private reader of the name on another class') {
+  priv = Class.new { attr_accessor :num; def initialize = (@num = 50; @left = :hidden); private attr_reader :left }.new
+  n = SNode.new(10); n.parent = SNode.new(20); n.parent.parent = priv
+  [(n.parent.parent.left rescue $!.class), (n.parent.equal?(priv.send(:left)))]
+}
+t('hot again after everything') {
+  s = STree.new
+  N.times { |k| s.put((k % 250 == 3) ? -(k % 7) - 1 : (k * 31) % 500) }
+  [s.count, s.log.size, s.root.num, STree.new.down(10)]
+}
+", @"
+the tree after the hot loop                                      => [S0, 2000, 1012, :black] (Array)
+put, a fresh num and an old one                                  => [5, 3, 3, 8, -1, -1, [3, [:odd, -1], -2, [:odd, -2]], 6] (Array)
+recursion through the site: put, odd, put                        => [-7, -7, [[:odd, -7], -9, [:odd, -9], [9, 7]], 5] (Array)
+the value of a call through its site is the body's               => [[:odd2, -3], 4, []] (Array)
+recursion through a site, five deep                              => 5 (Integer)
+the callee raises                                                => [[ArgumentError, ""from odd""], 2, :black, -1, -1, 3] (Array)
+the callee throws past the caller                                => [[:thrown, -1], 2, :black, -1, -1, 3] (Array)
+the callee writes an ivar the caller reads after it              => [3, 1001, :black, [:odd, -1], -1, 1002] (Array)
+the callee replaces the root the caller compared with            => [3, 3, :red, [:odd, -1], ArgumentError, 3] (Array)
+identity on a chain: nil, an Integer, a node                     => [true, true, true] (Array)
+a private reader of the name on another class                    => [NoMethodError, false] (Array)
+hot again after everything                                       => [2002, 1508, 0, 10] (Array)
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 21, System.String.Format("methods specialized: {0} (expected at least 21)", specializedHere));
+        }
     }
 }

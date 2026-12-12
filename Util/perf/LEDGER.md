@@ -2352,6 +2352,49 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
 
 ## Landed
 
+- **perf/nbody round 17+9 (2026-12-12, on 2cc7633a) - CD's RedBlackTree#put compiles: self calls through their site,
+  and objects reached through chains** (gap 3). Round 17+8 left `put` declined; with IR_JIT_VERBOSE the resume-mode
+  compile stopped, in order, at: `x.parent.equal?(...)` and `!x.equal?(@root)` (identity on a chain and on a local
+  nothing samples: "equal? on a receiver of unknown type"); `x.parent.parent.left` after the first effect (an
+  unsampled read had no fallback form, and the accessor agreement for `left` failed on the prelude's private
+  Random#left); and `right_rotate(x.parent.parent)`, a self call of a method that is called in one case of four and
+  so had no typed body when put compiled (FindCallee returned null after MaxInlineWaits, and the caller was declined
+  for good). The tree_insert self call itself was not the blocker: a body that resumes already takes it.
+  Two switches. IR_JIT_CHAIN_OBJECTS: IsIdentical (which deopts on anything but a RubyObject, nil, a Symbol or a
+  Boolean whose class's method is BasicObject's) for `equal?`/`==`/`!=` on a chain of readers and for `equal?` on a
+  method's local; TryReadAttr's fallback read for an unsampled read after the first effect; and the strict accessor
+  agreement skips private methods and CLR members (DictionaryEntry#key), which an explicit receiver never reaches or
+  whose objects are no Ruby objects (the read's class check meets them either way). IR_JIT_SELF_SITES: FindCallee
+  gives JitCallee.Unbound for a Ruby method with no typed body (declined, or still not compiled once the caller's
+  waits are used up), and JitCompiler.EmitSelfSiteCall makes the call through JitSelfCallSite.Invoke where a call
+  that may run Ruby code may be (RubyCall: the end of a statement of a body that resumes, or the body's value); the
+  next statement checks the world, and the made-scope check (JitCallScope.Made) covers a callee that asked for the
+  caller's scope. Not in a body of a define_method method: it has no frame name, and the gate's caller-matrix showed
+  `:88:in 'jit$dm'` in `caller` from a callee below it (fixed before the commit; that matrix is back to baseline).
+  Census: the static census of AWFY does not move (391 methods, 0 changed: put was already `maybe` after 17+8, and
+  the static census does not model callees). The run census does (census.rb -u on an IR_JIT_VERBOSE run of CD, 20
+  iterations): of the 50 methods the run called, specialized 35 -> 36 (put) and declined 2 -> 1. CD under
+  IR_JIT_VERBOSE: `specialized RedBlackTree/put arity 2 -> Obj (direct calls)`, right_rotate through its site.
+  Time: neutral. AWFY CD 15 s, on/off, both orders: 287,830/285,584, 286,425/281,730, 287,814/293,324,
+  279,516/282,769 us: put and its fixup are a small part of CD, whose time is the collision detection.
+  `Util/jit-self-site-matrix.rb` (new): a put shaped like CD's, run hot again before each row, whose cold callee
+  odd is called through its site and, through a hook that moves no method version, raises, throws past the caller,
+  redefines or removes or makes private the method the caller calls next, redefines a reader the caller reads next,
+  writes an ivar the caller reads, replaces the root the caller compares with; recursion through the site (put, odd,
+  put) and through a bound pair; a call through its site that is the body's value; a callee redefined on the class,
+  removed, method_missing; a block on the caller; identity on chains holding nil, an Integer, a node, equal?
+  redefined; a link of another class; a private reader of the name. CRuby 4.0.10's output as built, with either switch
+  off, IR_JIT_ATTR_CHAINS=0, IR_PARKED_SCOPES=0, IR_LIGHT_FRAMES=0, -X:NoJIT -X:NoOSR and -X:NoJITCalls. Mutation:
+  EmitSelfSiteCall without RubyCall (no world check after the call) breaks the "removes the method the caller calls
+  next" row. Gate (base 2cc7633a, Release net10.0): gate-matrices.rb on the 32 jit-* matrices and resume, direct-call,
+  unsampled, iter-inline, megamorphic, value-object, backtrace-frames, caller, binding-lvar, eval-locals, osr-array,
+  dmeth-jit, refinement, hot-shapes and inline, in the six default modes and with each switch off: 727 same, 12
+  baseline, 5 DIFF, all caller-matrix (the define_method frame above); after the fix, caller, backtrace-frames,
+  dmeth-jit and jit-self-site in all eight modes: 16 same, 16 baseline. JitCore_SelfSites1 (the matrix without the rows
+  that redefine methods, which warn under -w): 23 methods specialized; 16 with IR_JIT_SELF_SITES=0, 19 with
+  IR_JIT_CHAIN_OBJECTS=0; it asks for 21. IronRuby.Tests (Release net10.0, Util/parallel-tests.sh, 1,811 tests):
+  PASSED. spec/language: 2,935 examples, 0 failures, the one known into/to error.
+
 - **perf/nbody round 17+8 (2026-12-12, on master cbfa7440) - attribute reads and writes through a chain of readers in
   a typed body** (gap 3, CD's RedBlackTree). Round 17+7 stopped `put` and the rotations at two things: attribute
   writes on a chained receiver (`x.parent.color = :black`, `y.left.parent = x`) and non-leaf self calls

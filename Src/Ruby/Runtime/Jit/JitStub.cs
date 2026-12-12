@@ -1200,6 +1200,13 @@ namespace IronRuby.Runtime.Jit {
             return callee;
         }
 
+        // IR_JIT_SELF_SITES (JitCompiler.EmitSelfSiteCall), in a body with a frame name of its own: a body of a method made by
+        // define_method has none (JitBlockMethod), and a call through a site that looks at its caller (Kernel#caller) would
+        // see ":88:in 'jit$dm'" where the generic body's block frame says "file:88:in 'block in <class:C4>'"
+        private bool SelfSites {
+            get { return JitCompiler.SelfSites && _frameName != null; }
+        }
+
         private JitCallee FindCallee(RubyClass/*!*/ cls, RefinementActivation/*!*/ refinements, string/*!*/ name, int argc, int version,
             int constantVersion) {
             var resolved = cls.ResolveMethod(name, VisibilityContext.AllVisible, refinements);
@@ -1208,13 +1215,25 @@ namespace IronRuby.Runtime.Jit {
             if (info == null) { return null; }
             // a method the JIT took has its trampoline for a body
             var stub = info.GetDelegate().Target as JitStub;
+            // one it declined has its generic body back: called through its site (EmitSelfSiteCall)
+            if (stub == null && SelfSites) {
+                if (JitRuntime.Verbose) { Console.Error.WriteLine("[jit]   {0} -> {1}/{2}: no typed body, a site", _ast.Name, name, argc); }
+                return JitCallee.Unbound;
+            }
             if (stub == null || stub == this || stub._context != _context) { return null; }
             bool retry;
             var callee = stub.BindCallee(cls, argc, version, constantVersion, out retry);
-            if (callee == null && retry) { _calleeNotReady = true; }
+            if (callee == null && retry && (_inlineWaits < MaxInlineWaits || !SelfSites)) {
+                _calleeNotReady = true;
+            } else if (callee == null && SelfSites) {
+                // declined, or not compiled after the caller has waited for it (CD's `right_rotate', called only in one case of
+                // `put'): called through its site where a call that may run Ruby code may be (JitCompiler.EmitSelfSiteCall),
+                // rather than declining the caller
+                callee = JitCallee.Unbound;
+            }
             if (JitRuntime.Verbose) {
                 Console.Error.WriteLine("[jit]   {0} -> {1}/{2}: {3}", _ast.Name, name, argc,
-                    (callee == null) ? (retry ? "no typed body yet" : "no typed body") : "bound");
+                    (callee == null) ? (retry ? "no typed body yet" : "no typed body") : (callee == JitCallee.Unbound) ? "no typed body, a site" : "bound");
             }
             return callee;
         }
