@@ -14877,6 +14877,37 @@ false
         }
 
         /// <summary>
+        /// An implicit conversion asks a #respond_to? other than Kernel's, and its false wins over a private #to_int, for a frozen
+        /// String as for an unfrozen one; with Kernel's, the method in any visibility or respond_to_missing? decides (MRI's
+        /// rb_check_funcall). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void PrivateToInt_UserRespondTo1() {
+            TestOutput(@"
+require 'ruby4'
+class String; private def to_int = 1; end
+class String; def respond_to?(m, p = false) = m == :to_int ? false : super; end
+p Integer.try_convert(""ab"".freeze), Integer.try_convert(""cd"")
+p(([1, 2, 3].first(""ab"".freeze) rescue $!), ([1, 2, 3].first(+""ab"") rescue $!))
+o = Object.new; def o.respond_to?(m, p = false) = false; o.singleton_class.class_eval { private def to_int = 2 }
+p(([1, 2, 3].first(o) rescue $!))
+q = Object.new; def q.respond_to_missing?(m, p) = m == :to_int; def q.method_missing(m, *a) = m == :to_int ? 2 : super
+p(([1, 2, 3].first(q) rescue $!), (Integer.try_convert(q) rescue $!))
+r = Object.new; r.singleton_class.class_eval { private def to_int = 2 }
+p [1, 2, 3].first(r), Integer.try_convert(r)
+", @"
+nil
+nil
+#<TypeError: no implicit conversion of String into Integer>
+#<TypeError: no implicit conversion of String into Integer>
+#<TypeError: no implicit conversion of Object into Integer>
+[1, 2]
+2
+[1, 2]
+2
+");
+        }
+
+        /// <summary>
         /// Characters of a code page that CRuby's converter leaves undefined, which .NET's tables give a character (a C1
         /// control, the private use area), are undefined conversions read or written, by String#encode and Encoding::Converter alike,
         /// and still valid characters (UndefinedConversions). Expected output is CRuby 4.0's, the names compared without their case.

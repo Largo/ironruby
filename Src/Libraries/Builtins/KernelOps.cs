@@ -1841,10 +1841,9 @@ namespace IronRuby.Builtins {
 
         /// <summary>
         /// The prelude's "does obj answer this message" (the conversions in rational.rb and complex.rb ask it of
-        /// whatever they are handed - a BasicObject included, which has no #respond_to?): true if obj has the method
-        /// in any visibility, otherwise what its #respond_to? says if it has a public or protected one. An object
-        /// that can have no singleton class (an Integer, a Float, a Symbol, a frozen String) is looked up in its class, then
-        /// asked #respond_to?.
+        /// whatever they are handed - a BasicObject included, which has no #respond_to?), as MRI's rb_check_funcall decides
+        /// whether to call a conversion: what a public or protected #respond_to? other than Kernel's says; otherwise true if
+        /// obj has the method in any visibility, else what its #respond_to? says if it has a public or protected one.
         /// The lookup is the one `class &lt;&lt; obj; self; end.method_defined?' made, but on the class obj has - its
         /// singleton class only if it already has one: making one to ask through gave every value converted (each
         /// Rational of every Time#subsec) a class of its own, which each call site it reached then had to bind afresh.
@@ -1856,21 +1855,21 @@ namespace IronRuby.Builtins {
             var context = respondToStorage.Context;
             var respondToSite = respondToStorage.GetCallSite();
 
-            // method_defined? || private_method_defined?, as Module#method_defined? answers them - for an object
-            // with no singleton class (a frozen String, an Integer) its class's: a private #to_int converts
-            // a frozen String as it does an unfrozen one.
+            // MRI's rb_check_funcall (check_funcall_respond_to), for every object, a frozen String as an unfrozen
+            // one: a #respond_to? other than Kernel's is asked, and its answer stands; with Kernel's, the method in
+            // any visibility (method_defined? || private_method_defined?), or else what #respond_to? says
+            // (respond_to_missing?).
             string name = Protocols.CastToSymbol(stringCast, methodName);
             RubyClass cls = context.GetImmediateClassOf(obj);
+            var respondTo = GetDefinedVisibility(cls, "respond_to?");
+            bool askable = respondTo == RubyMethodVisibility.Public || respondTo == RubyMethodVisibility.Protected;
+            if (askable && !IsKernelLibraryMethod(context, cls, "respond_to?")) {
+                return Protocols.IsTrue(respondToSite.Target(respondToSite, obj, methodName));
+            }
             if (GetDefinedVisibility(cls, name) != RubyMethodVisibility.None) {
                 return true;
             }
-            if (!RubyUtils.CanDefineSingletonMethod(obj)) {
-                return Protocols.IsTrue(respondToSite.Target(respondToSite, obj, methodName));
-            }
-
-            var respondTo = GetDefinedVisibility(cls, "respond_to?");
-            return (respondTo == RubyMethodVisibility.Public || respondTo == RubyMethodVisibility.Protected) &&
-                Protocols.IsTrue(respondToSite.Target(respondToSite, obj, methodName));
+            return askable && Protocols.IsTrue(respondToSite.Target(respondToSite, obj, methodName));
         }
 
         // IR_PLAIN_TO_S=0 sends every Kernel#String through the prelude's __ir_string__.
