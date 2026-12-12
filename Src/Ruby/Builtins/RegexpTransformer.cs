@@ -621,7 +621,12 @@ namespace IronRuby.Builtins {
                 if (!Tokenizer.IsDecimalDigit(text[i])) {
                     return -1;
                 }
-                value = value * 10 + (text[i] - '0');
+                int digit = text[i] - '0';
+                if (value > (Int32.MaxValue - digit) / 10) {
+                    // onig_scan_unsigned_number gives up past INT_MAX: \k<2147483648>, \g<...> and (?(<...>)...) alike
+                    throw MakeError("too big number");
+                }
+                value = value * 10 + digit;
             }
 
             if (relative && value == 0) {

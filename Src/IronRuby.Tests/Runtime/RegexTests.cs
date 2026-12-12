@@ -2318,11 +2318,13 @@ character class has ']' without escape: /[]#]/
 
         /// <summary>
         /// A backreference with a level to a group the pattern does not have (\k<2+0> with one group) is "invalid backref
-        /// number/name" once the pattern is read, as \k<2> is; one to a later group (\k<1+0>(a)) is valid. Expected output is CRuby 4.0's.
+        /// number/name" once the pattern is read, as \k<2> is; one to a later group (\k<1+0>(a)) is valid. A number past INT_MAX
+        /// is "too big number" (onig_scan_unsigned_number), not one that wrapped round to a group. Expected output is CRuby 4.0's.
         /// </summary>
         public void Regex_LevelReferenceBounds1() {
             TestOutput(@"
-['(a)\k<2+0>', '(a)\k<2-1>', '\k<1+0>(a)', '(a)\k<1+0>', '(a)(b)\k<2+0>', '(a)\k<-2+0>'].each do |s|
+['(a)\k<2+0>', '(a)\k<2-1>', '\k<1+0>(a)', '(a)\k<1+0>', '(a)(b)\k<2+0>', '(a)\k<-2+0>',
+ '(a)\k<4294967297+0>', '(a)\k<2147483648>', '(a)\g<2147483648>', '(a)\k<2147483647>'].each do |s|
   p((Regexp.new(s).match(""aabb"") rescue $!))
 end
 ", @"
@@ -2332,6 +2334,10 @@ nil
 #<MatchData ""aa"" 1:""a"">
 #<MatchData ""abb"" 1:""a"" 2:""b"">
 #<RegexpError: invalid backref number/name: /(a)\k<-2+0>/>
+#<RegexpError: too big number: /(a)\k<4294967297+0>/>
+#<RegexpError: too big number: /(a)\k<2147483648>/>
+#<RegexpError: too big number: /(a)\g<2147483648>/>
+#<RegexpError: invalid backref number/name: /(a)\k<2147483647>/>
 ");
         }
 
