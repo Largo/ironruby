@@ -35,6 +35,10 @@ re = Regexp.new('(?:[](?#\x{7FFFFFFF})])')
 p re.to_s, re.source
 p Regexp.new('a(?#\x{41})b') =~ ""xab""
 begin; Regexp.new('\x{41}'); rescue RegexpError => e; p e; end
+begin; Regexp.new(""a # x(?#y\n)b"", Regexp::EXTENDED); rescue RegexpError => e; p e.class; end
+begin; Regexp.new(""(?x)a # x(?#y\n)b""); rescue RegexpError => e; p e.class; end
+p Regexp.new(""(?x:a # x)(?#y\n)b"") =~ ""ab""
+p Regexp.new(""a # [\n(?#c)b"", Regexp::EXTENDED) =~ ""ab""
 ", @"
 #<Encoding:UTF-16LE>
 true
@@ -56,6 +60,10 @@ RegexpError
 ""(?:[](?#\\x{7FFFFFFF})])""
 1
 #<RegexpError: invalid hex escape: /\x{41}/>
+RegexpError
+RegexpError
+0
+0
 ");
         }
 

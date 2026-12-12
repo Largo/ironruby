@@ -676,11 +676,15 @@ namespace IronRuby.Builtins {
         /// MRI's unescape_nonascii writes a (?#...) comment as (?#) before Onigmo sees the pattern, and it tells a
         /// comment from the same characters in a class by counting '[' and ']' alone: a ']' right after the '[' that
         /// opens a class ends it there, so in (?:[](?#\x{7FFFFFFF})]) the comment is one, never read as part of the class.
+        /// In extended mode a # comment runs to the end of the line first, a "(?#" in it included, as
+        /// unescape_nonascii's '#' case consumes it (SkipNonEscape tracks /x and (?x) the same way).
         /// An unterminated (?# is left as it is.
         /// </summary>
-        private static string/*!*/ StripGroupComments(string/*!*/ source) {
+        private string/*!*/ StripGroupComments(string/*!*/ source) {
             StringBuilder result = null;
             int copied = 0;
+            bool extended = (_options & RubyRegexOptions.Extended) != 0;
+            var groups = new Stack<bool>();
             int classDepth = 0;
             int i = 0;
             while (i < source.Length) {
@@ -689,13 +693,7 @@ namespace IronRuby.Builtins {
                     i += 2;
                     continue;
                 }
-                if (c == '[') {
-                    classDepth++;
-                } else if (c == ']') {
-                    if (classDepth > 0) {
-                        classDepth--;
-                    }
-                } else if (c == '(' && classDepth == 0 && i + 2 < source.Length && source[i + 1] == '?' && source[i + 2] == '#') {
+                if (c == '(' && classDepth == 0 && i + 2 < source.Length && source[i + 1] == '?' && source[i + 2] == '#') {
                     int j = i + 3;
                     while (j < source.Length && source[j] != ')') {
                         j += source[j] == '\\' ? 2 : 1;
@@ -707,7 +705,7 @@ namespace IronRuby.Builtins {
                         continue;
                     }
                 }
-                i++;
+                i = SkipNonEscape(source, i, ref extended, groups, ref classDepth);
             }
             if (result == null) {
                 return source;
