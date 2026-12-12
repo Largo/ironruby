@@ -217,7 +217,8 @@ namespace IronRuby.Builtins {
             RubyEncoding encoding = RubyEncoding.GetRegexEncoding(options);
             regex._pattern = (encoding != null) ? MutableString.CreateBinary(fragment.ToByteArray(), encoding) : fragment;
             if (regex._pattern.Encoding != RubyEncoding.Binary && regex._pattern.ContainsInvalidCharacters()) {
-                throw new RegexpError("invalid multibyte character: " + regex.Inspect().ToString());
+                // the bytes that are not characters written as \xHH, as rb_reg_desc writes them
+                throw new RegexpError("invalid multibyte character: " + regex.Inspect(regex._pattern.Encoding).ToString());
             }
             regex.RequireSingleEncoding();
             regex.GetClrPatternSource();

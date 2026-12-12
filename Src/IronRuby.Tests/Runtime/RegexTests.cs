@@ -1645,6 +1645,30 @@ nil
         }
 
         /// <summary>
+        /// A regexp literal whose pattern is all literal text is compiled with the file, as MRI's is: a character class
+        /// left open, or a folded pattern that is not valid in its encoding, is a SyntaxError even where the literal is
+        /// never reached (CRuby's TestSyntax#test_invalid_regexp, TestParse#test_invalid_character_regexp_error).
+        /// </summary>
+        public void Regex_StaticLiteralErrors1() {
+            TestOutput(@"
+def t(src)
+  eval(""BEGIN{throw :tag, :ok}\n"" + src)
+rescue SyntaxError => e
+  e.message.lines.first.sub(/\A.*?:\d+: /, '')
+end
+puts catch(:tag) { t('/[/=~s') }
+puts catch(:tag) { t('/a[/') }
+puts catch(:tag) { t('/#{""\xcd""}/') }
+p catch(:tag) { t('/[a]\]/') }
+", @"
+premature end of char-class: /[/
+premature end of char-class: /a[/
+invalid multibyte character: /\xCD/
+:ok
+");
+        }
+
+        /// <summary>
         /// In extended mode a { that Onigmo does not read as an interval (a{ 2}, a{1, 2}) is a literal, and the white space
         /// skipped after it does not make one (a{2} for .NET); a {2} is still a repeat of a. Expected output is CRuby 4.0's.
         /// </summary>
