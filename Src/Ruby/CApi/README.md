@@ -115,3 +115,10 @@ extensions calling each other cannot deadlock. `IRONRUBY_CEXT_LOCK=0` turns the 
 - Not yet: threads created by C calling Ruby, macOS, an MSVC-built extension. Keyword
   arguments (#244), `rb_io_t` and the IO wait functions (#243), `$_`/`$~` from C (#242) and
   st tables (#248), which this list named before, now work.
+- `rb_io_t`'s `fd` and `rb_thread_wait_fd`/`rb_thread_fd_writable` expect an OS descriptor, and
+  an IO's `fileno` is IronRuby's number for it, which is not always one: a wait on such a
+  number can block on an unrelated descriptor or return at once. `rb_io_wait` waits through
+  `IO.select` and has none of this.
+- `rb_io_wait`'s timeout: `Qnil` uses the IO's `IO#timeout`. `ruby/io.h` says `Qfalse` and
+  `Qundef` wait forever; here neither does: `Qundef` raises `ArgumentError`, and `Qfalse` is
+  passed to `IO.select` as `false`.
