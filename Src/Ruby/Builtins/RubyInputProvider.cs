@@ -77,6 +77,12 @@ namespace IronRuby.Builtins {
         }
 
         /// <summary>
+        /// The global ARGF's line number (MRI's ARGF.lineno, where $. is ARGF.last_lineno): an
+        /// assignment to $. sets both, as MRI's argf_lineno_setter does, so ARGF counts on from it.
+        /// </summary>
+        public int ArgfLineNumber { get; set; }
+
+        /// <summary>
         /// $FILENAME when no ARGF is defined: what ARGF.filename reports before reading, the first
         /// argument, or "-" for standard input.
         /// </summary>

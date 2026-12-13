@@ -122,9 +122,12 @@ namespace IronRuby.Runtime {
                 case 28597: return SingleByteTableEncoding.FromCodePage(codepage, "ISO-8859-7", "AE D2 FF", throwOnError);
                 case 28598: return SingleByteTableEncoding.FromCodePage(codepage, "ISO-8859-8", "A1 BF C0 C1 C2 C3 C4 C5 C6 C7 C8 C9 CA CB CC CD CE CF D0 D1 D2 D3 D4 D5 D6 D7 D8 D9 DA DB DC DD DE FB FC FF", throwOnError);
                 case 857: return SingleByteTableEncoding.FromCodePage(codepage, "IBM857", "D5 E7 F2", throwOnError);
-                case 864: return SingleByteTableEncoding.FromCodePage(codepage, "IBM864", "9B 9C A6 FF", throwOnError);
+                // and a few characters Ruby's tables have where .NET's differ (CRuby's TestTranscode#test_IBM864,
+                // #test_macRoman): IBM864's 9F and A7, and the currency sign of macRoman's DB, which later Mac
+                // OS tables made the euro sign
+                case 864: return SingleByteTableEncoding.FromCodePage(codepage, "IBM864", "9B 9C A6 FF", throwOnError, "9F=FE73 A7=20AC");
                 case 869: return SingleByteTableEncoding.FromCodePage(codepage, "IBM869", "80 81 82 83 84 85 87 93 94", throwOnError);
-                case 10000: return SingleByteTableEncoding.FromCodePage(codepage, "macRoman", "F0", throwOnError);
+                case 10000: return SingleByteTableEncoding.FromCodePage(codepage, "macRoman", "F0", throwOnError, "DB=A4");
                 case 10006: return SingleByteTableEncoding.FromCodePage(codepage, "macGreek", "FF", throwOnError);
                 default: return null;
             }
@@ -573,7 +576,8 @@ namespace IronRuby.Runtime {
         /// "\x81" in Windows-1252 would transcode where MRI refuses it as undefined.
         /// <paramref name="undefined"/> lists them in hex.
         /// </summary>
-        internal static SingleByteTableEncoding/*!*/ FromCodePage(int codepage, string/*!*/ name, string/*!*/ undefined, bool throwOnError) {
+        internal static SingleByteTableEncoding/*!*/ FromCodePage(int codepage, string/*!*/ name, string/*!*/ undefined, bool throwOnError,
+            string replaced = null) {
             var bytes = new byte[128];
             for (int i = 0; i < bytes.Length; i++) {
                 bytes[i] = (byte)(0x80 + i);
@@ -581,6 +585,13 @@ namespace IronRuby.Runtime {
             char[] table = Encoding.GetEncoding(codepage).GetChars(bytes);
             foreach (var hex in undefined.Split(' ')) {
                 table[System.Convert.ToInt32(hex, 16) - 0x80] = '￿';
+            }
+            // "byte=code point" pairs: what Ruby's table has for a byte where .NET's says otherwise
+            if (replaced != null) {
+                foreach (var pair in replaced.Split(' ')) {
+                    int equals = pair.IndexOf('=');
+                    table[System.Convert.ToInt32(pair.Substring(0, equals), 16) - 0x80] = (char)System.Convert.ToInt32(pair.Substring(equals + 1), 16);
+                }
             }
             return new SingleByteTableEncoding(codepage, name, table, throwOnError);
         }

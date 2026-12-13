@@ -50,13 +50,29 @@ namespace IronRuby.Builtins {
         // entry cost more than the lookup: URI's RFC 3986 parser asks a MatchData for a dozen
         // named groups per URI.
         [RubyMethod("[]")]
-        public static MutableString GetGroup(MatchData/*!*/ self, [NotNull]MutableString/*!*/ groupName) {
-            return GetNamedGroup(self, groupName.ToString());
+        public static MutableString GetGroup(RubyContext/*!*/ context, MatchData/*!*/ self, [NotNull]MutableString/*!*/ groupName) {
+            return GetNamedGroup(self, GroupName(context, self, groupName));
         }
 
         [RubyMethod("[]")]
         public static MutableString GetGroup(MatchData/*!*/ self, [NotNull]RubySymbol/*!*/ groupName) {
             return GetNamedGroup(self, groupName.ToString());
+        }
+
+        // MRI's name_to_backref_error writes the name with "% "PRIsVALUE (rb_str_quote_unprintable): as it is, in its own
+        // encoding, when that is the one output is read in - m["\u3042".encode("Shift_JIS")] under Encoding.default_internal
+        // Shift_JIS says so in Shift_JIS - and escaped, "\x{82A0}", when it is not (and then the message is rb_sprintf's BINARY).
+        private static string/*!*/ GroupName(RubyContext/*!*/ context, MatchData/*!*/ self, MutableString/*!*/ groupName) {
+            string name = groupName.ToString();
+            if (groupName.Encoding.IsAsciiIdentity && !groupName.IsAscii() && !self.HasNamedGroup(name)) {
+                MutableString quoted = context.QuoteUnprintable(groupName);
+                var exception = RubyExceptions.CreateIndexError("undefined group name reference: " + quoted.ToString());
+                RubyExceptionData.GetInstance(exception).Message =
+                    MutableString.CreateMutable(quoted.IsAscii() ? RubyEncoding.Binary : quoted.Encoding)
+                        .Append("undefined group name reference: ").Append(quoted);
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(exception);
+            }
+            return name;
         }
 
         private static MutableString GetNamedGroup(MatchData/*!*/ self, string/*!*/ name) {
@@ -117,8 +133,8 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("begin")]
-        public static object Begin(MatchData/*!*/ self, [NotNull]MutableString/*!*/ groupName) {
-            return Bound(self.GetGroupOffsets(groupName.ToString(), false), 0);
+        public static object Begin(RubyContext/*!*/ context, MatchData/*!*/ self, [NotNull]MutableString/*!*/ groupName) {
+            return Bound(self.GetGroupOffsets(GroupName(context, self, groupName), false), 0);
         }
 
         [RubyMethod("end")]
@@ -132,8 +148,8 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("end")]
-        public static object End(MatchData/*!*/ self, [NotNull]MutableString/*!*/ groupName) {
-            return Bound(self.GetGroupOffsets(groupName.ToString(), false), 1);
+        public static object End(RubyContext/*!*/ context, MatchData/*!*/ self, [NotNull]MutableString/*!*/ groupName) {
+            return Bound(self.GetGroupOffsets(GroupName(context, self, groupName), false), 1);
         }
 
         [RubyMethod("offset")]
@@ -147,8 +163,8 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("offset")]
-        public static RubyArray/*!*/ Offset(MatchData/*!*/ self, [NotNull]MutableString/*!*/ groupName) {
-            return BoundPair(self.GetGroupOffsets(groupName.ToString(), false));
+        public static RubyArray/*!*/ Offset(RubyContext/*!*/ context, MatchData/*!*/ self, [NotNull]MutableString/*!*/ groupName) {
+            return BoundPair(self.GetGroupOffsets(GroupName(context, self, groupName), false));
         }
 
         [RubyMethod("bytebegin")]
@@ -162,8 +178,8 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("bytebegin")]
-        public static object ByteBegin(MatchData/*!*/ self, [NotNull]MutableString/*!*/ groupName) {
-            return Bound(self.GetGroupOffsets(groupName.ToString(), true), 0);
+        public static object ByteBegin(RubyContext/*!*/ context, MatchData/*!*/ self, [NotNull]MutableString/*!*/ groupName) {
+            return Bound(self.GetGroupOffsets(GroupName(context, self, groupName), true), 0);
         }
 
         [RubyMethod("byteend")]
@@ -177,8 +193,8 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("byteend")]
-        public static object ByteEnd(MatchData/*!*/ self, [NotNull]MutableString/*!*/ groupName) {
-            return Bound(self.GetGroupOffsets(groupName.ToString(), true), 1);
+        public static object ByteEnd(RubyContext/*!*/ context, MatchData/*!*/ self, [NotNull]MutableString/*!*/ groupName) {
+            return Bound(self.GetGroupOffsets(GroupName(context, self, groupName), true), 1);
         }
 
         [RubyMethod("byteoffset")]
@@ -192,8 +208,8 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("byteoffset")]
-        public static RubyArray/*!*/ ByteOffset(MatchData/*!*/ self, [NotNull]MutableString/*!*/ groupName) {
-            return BoundPair(self.GetGroupOffsets(groupName.ToString(), true));
+        public static RubyArray/*!*/ ByteOffset(RubyContext/*!*/ context, MatchData/*!*/ self, [NotNull]MutableString/*!*/ groupName) {
+            return BoundPair(self.GetGroupOffsets(GroupName(context, self, groupName), true));
         }
 
         #endregion

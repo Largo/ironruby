@@ -305,6 +305,18 @@ namespace IronRuby.Builtins {
             internal bool CreatedFromRuby { get; set; }
 
             /// <summary>
+            /// The operating system's id of the thread (Thread#native_thread_id), recorded by the thread itself when
+            /// it starts, or 0 until it has.
+            /// </summary>
+            internal long NativeThreadId { get; set; }
+
+            /// <summary>
+            /// Set on the main thread while the program's end kills the other threads: MRI's rb_ec_cleanup marks it
+            /// THREAD_KILLED first, so their ensure clauses see it dead.
+            /// </summary>
+            internal volatile bool Ended;
+
+            /// <summary>
             /// Set by a thread Ruby created while it runs Ruby code: from just before its block until it has
             /// cleaned up after it. Outside that the CLR reports the thread as WaitSleepJoin while it starts
             /// up and while it is torn down, where MRI's thread is "run".
@@ -788,7 +800,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("alive?")]
         public static bool IsAlive(Thread/*!*/ self) {
             RubyThreadInfo.RegisterCurrentThread();
-            return self.IsAlive;
+            return self.IsAlive && !RubyThreadInfo.FromThread(self).Ended;
         }
 
         /// <summary>
@@ -1107,7 +1119,7 @@ namespace IronRuby.Builtins {
         #endregion
         #region raise, fail
 
-        private static void RaiseAsyncException(RubyContext/*!*/ context, Thread thread, Exception exception) {
+        internal static void RaiseAsyncException(RubyContext/*!*/ context, Thread thread, Exception exception) {
             // MRI delivers the interrupt to the thread's running fiber, and each fiber here is a
             // CLR thread of its own.
             RubyThreadInfo ownerInfo = RubyThreadInfo.FromThread(thread);
@@ -1233,7 +1245,7 @@ namespace IronRuby.Builtins {
                 }
             }
 
-            if ((state & (ThreadState.Stopped|ThreadState.Aborted)) != 0) {
+            if ((state & (ThreadState.Stopped|ThreadState.Aborted)) != 0 || info.Ended) {
                 if (RubyThreadInfo.FromThread(thread).Exception == null) {
                     return RubyThreadStatus.Completed;
                 } else {
@@ -1504,6 +1516,11 @@ namespace IronRuby.Builtins {
                     "Thread.new is not available in the browser: .NET on WebAssembly runs on a single thread (so do Fiber and Enumerator#next, which are built on threads)"));
             }
             RubyThreadInfo creator = RubyThreadInfo.FromThread(Thread.CurrentThread);
+            // Only a thread can ask for its own native id, and the threads it starts may ask for its: the main
+            // thread's (the process id on Linux) from a thread it started, say.
+            if (creator.NativeThreadId == 0) {
+                creator.NativeThreadId = GetCurrentNativeThreadId();
+            }
             ThreadGroup group = creator.Group;
             // MRI's thread_create_core: a new thread joins its creator's group, which must be able to take it
             if (group != null && context.IsObjectFrozen(group)) {
@@ -1600,6 +1617,7 @@ namespace IronRuby.Builtins {
             Thread creator, Func<object> body, object interruptMasks) {
             RubyThreadInfo info = RubyThreadInfo.FromThread(Thread.CurrentThread);
             info.CreatedFromRuby = true;
+            info.NativeThreadId = GetCurrentNativeThreadId();
 
             info.Group = group;
             // before anything can be delivered, a Thread#raise that came before the thread ran included
@@ -1628,9 +1646,14 @@ namespace IronRuby.Builtins {
                     info.Exception = new ThreadError("return can't jump across threads");
                 }
                 info.Result = threadResult;
-            } catch (MethodUnwinder) {
+            } catch (MethodUnwinder unwinder) when (!unwinder.IsBreak) {
                 info.Exception = new ThreadError("return can't jump across threads");
             } catch (Exception e) {
+                if (e is MethodUnwinder breakUnwinder) {
+                    // A break whose frame is on another thread's stack (an Enumerator's yielder called from a
+                    // thread its generator started): MRI raises LocalJumpError, the thread dies of it [ruby-dev:107059].
+                    e = breakUnwinder.GetCrossThreadBreakError();
+                }
                 if (e is ThreadInterruptedException) {
                     // We nudge a thread with Thread.Interrupt to deliver Thread#kill / Thread#raise. If the
                     // interrupt reached a wait we do not wrap, translate it here.
@@ -1696,7 +1719,8 @@ namespace IronRuby.Builtins {
                         ReportThreadException(context, info, e);
                     }
 
-                    if (exiting || _globalAbortOnException || info.AbortOnException) {
+                    // MRI's thread_do_start: $DEBUG (-d) aborts as abort_on_exception does.
+                    if (exiting || _globalAbortOnException || info.AbortOnException || RubyOps.IsTrue(context.GetGlobalVariable("DEBUG"))) {
                         // MRI re-raises the exception on the main thread. Never rethrow it here:
                         // this is a background thread, and an unhandled exception on one takes the
                         // whole process down. Park it for the main thread instead - it is delivered
@@ -1829,6 +1853,53 @@ namespace IronRuby.Builtins {
         public static int SleepForLibrary(int milliseconds) {
             return DoSleep(milliseconds);
         }
+
+        #region native_thread_id, name, name=
+
+        [DllImport("kernel32.dll", EntryPoint = "GetCurrentThreadId")]
+        private static extern int WindowsGetCurrentThreadId();
+
+        [DllImport("libc", EntryPoint = "gettid")]
+        private static extern int LinuxGetTid();
+
+        [DllImport("libc", EntryPoint = "pthread_threadid_np")]
+        private static extern int MacPthreadThreadId(IntPtr thread, out ulong id);
+
+        /// <summary>
+        /// The id MRI's native_thread_id answers for the calling thread: gettid() on Linux (what /proc/self/task lists),
+        /// pthread_threadid_np on macOS, GetCurrentThreadId on Windows. 0 where none is available.
+        /// </summary>
+        private static long GetCurrentNativeThreadId() {
+            try {
+                if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) {
+                    return WindowsGetCurrentThreadId();
+                }
+                if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX)) {
+                    return MacPthreadThreadId(IntPtr.Zero, out ulong id) == 0 ? (long)id : 0;
+                }
+                if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux)) {
+                    return LinuxGetTid();
+                }
+            } catch (DllNotFoundException) {
+            } catch (EntryPointNotFoundException) {
+            }
+            return 0;
+        }
+
+        /// <summary>
+        /// The thread's native id, or nil when it has not recorded one (a CLR thread that has not asked from itself).
+        /// </summary>
+        [RubyMethod("__ir_native_thread_id__", RubyMethodAttributes.PrivateInstance)]
+        public static object GetNativeThreadId(Thread/*!*/ self) {
+            RubyThreadInfo info = RubyThreadInfo.FromThread(self);
+            long id = info.NativeThreadId;
+            if (id == 0 && self == Thread.CurrentThread) {
+                info.NativeThreadId = id = GetCurrentNativeThreadId();
+            }
+            return id != 0 ? Protocols.Normalize(id) : null;
+        }
+
+        #endregion
 
         #region name, name=
 
@@ -2114,7 +2185,22 @@ namespace IronRuby.Builtins {
         /// </summary>
         private static void TerminateAllThreads(RubyContext/*!*/ context) {
             _terminatingContexts.AddOrUpdate(context, context);
+            RubyThreadInfo mainInfo = null;
+            if (context.MainThread != null && context.MainThread == Thread.CurrentThread) {
+                mainInfo = RubyThreadInfo.FromThread(context.MainThread);
+            }
+            try {
+                KillOtherThreads(context, mainInfo);
+            } finally {
+                // The CLR thread outlives this runtime when a host runs it: the next runtime it runs (a test's,
+                // an engine's after IronRuby.create_engine's was shut down) must see it alive again.
+                if (mainInfo != null) {
+                    mainInfo.Ended = false;
+                }
+            }
+        }
 
+        private static void KillOtherThreads(RubyContext/*!*/ context, RubyThreadInfo mainInfo) {
             List<Thread> killed = new List<Thread>();
             List<Thread> busy = new List<Thread>();
 
@@ -2145,6 +2231,13 @@ namespace IronRuby.Builtins {
                 } catch (Exception) {
                     // the thread finished in the meantime
                 }
+            }
+
+            // Dead to the others from here on, and not before their kills are on their way: a thread that polls
+            // `Thread.pass until mth.stop?` saw the main thread dead first and went on, where in MRI the kill comes
+            // first, the main thread holding the GVL until it waits for them (test_main_thread_status_at_exit).
+            if (mainInfo != null) {
+                mainInfo.Ended = true;
             }
 
             // MRI waits as long as it takes; don't let a thread stuck in an ensure clause hang the exit.

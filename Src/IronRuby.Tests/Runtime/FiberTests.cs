@@ -225,6 +225,60 @@ p Q3.new.max, Q3.new.push(1).size
         }
 
         /// <summary>
+        /// A queue no Queue#initialize has set up - Thread::Queue.allocate, Thread::SizedQueue.allocate (whose max is 0), a
+        /// subclass whose #initialize does not call super - raises "#<Thread::Queue:0x...> not initialized" (a TypeError)
+        /// from the methods that use its buffer, as MRI's queue_ptr does (CRuby's TestThreadQueue#test_queue_initialized).
+        /// </summary>
+        public void Queue_NotInitialized1() {
+            TestOutput(@"
+require 'ruby4'
+q=Thread::SizedQueue.allocate
+%i[push pop size empty? clear closed? num_waiting length max].each{|m| begin; a = m==:push ? [1] : []; p [m, q.send(m,*a)]; rescue => e; p [m,e.class, e.message.sub(/0x\h+/, ""XX"")]; end}
+q.max = 3; p q.max
+q=Thread::Queue.allocate
+p((q.pop(true) rescue $!.message.sub(/0x\h+/, ""XX"")))
+p((q.pop(timeout: 0) rescue $!.message.sub(/0x\h+/, ""XX"")))
+p((q.push(1) rescue $!.message.sub(/0x\h+/, ""XX"")))
+class Q < Thread::Queue; def initialize; end; end
+p((Q.new.push(1) rescue $!.message.sub(/0x\h+/, ""XX"")))
+class Q2 < Thread::Queue; end
+p Q2.new([1]).pop, Thread::Queue.new.push(2).pop, Thread::SizedQueue.new(2).push(3).pop
+class S2 < Thread::SizedQueue; end
+p S2.new(4).max
+p((Thread::SizedQueue.new rescue $!))
+q=Thread::Queue.allocate
+p((q.send(:initialize, Object.new) rescue $!.class))
+p((q.push(1) rescue $!.message.sub(/0x\h+/, ""XX"")))
+q=Thread::Queue.allocate
+q.close
+p((q.push(1) rescue $!.class))
+", @"
+[:push, TypeError, ""#<Thread::SizedQueue:XX> not initialized""]
+[:pop, TypeError, ""#<Thread::SizedQueue:XX> not initialized""]
+[:size, TypeError, ""#<Thread::SizedQueue:XX> not initialized""]
+[:empty?, TypeError, ""#<Thread::SizedQueue:XX> not initialized""]
+[:clear, TypeError, ""#<Thread::SizedQueue:XX> not initialized""]
+[:closed?, false]
+[:num_waiting, 0]
+[:length, TypeError, ""#<Thread::SizedQueue:XX> not initialized""]
+[:max, 0]
+3
+""#<Thread::Queue:XX> not initialized""
+""#<Thread::Queue:XX> not initialized""
+""#<Thread::Queue:XX> not initialized""
+""#<Q:XX> not initialized""
+1
+2
+3
+4
+#<ArgumentError: wrong number of arguments (given 0, expected 1)>
+TypeError
+""#<Thread::Queue:XX> not initialized""
+ClosedQueueError
+");
+        }
+
+        /// <summary>
         /// Thread#backtrace of a thread blocked in a core method shows that method on top, as MRI's does:
         /// Mutex#lock, Queue#pop, SizedQueue#push, Thread#join and #value, ConditionVariable#wait,
         /// Thread.stop.

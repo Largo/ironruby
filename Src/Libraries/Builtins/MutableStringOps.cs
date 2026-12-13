@@ -739,6 +739,18 @@ namespace IronRuby.Builtins {
             return context.HasNoInstanceVariablesOrSingleton(self);
         }
 
+        private const int MaxCapacityHint = 1 << 24;
+
+        // String.new(capacity: n) (the prelude's #initialize): the capacity is only a hint about how much room to reserve,
+        // which is taken when it is not absurd - a pointer [s].pack("p") wrote stays good while s grows within it, as in MRI.
+        [RubyMethod("__ir_reserve__", RubyMethodAttributes.PrivateInstance)]
+        public static MutableString/*!*/ Reserve(MutableString/*!*/ self, int capacity) {
+            if (capacity > self.Capacity && capacity <= MaxCapacityHint) {
+                self.EnsureCapacity(capacity);
+            }
+            return self;
+        }
+
         [RubyMethod("initialize", RubyMethodAttributes.PrivateInstance)]
         public static MutableString/*!*/ Reinitialize(MutableString/*!*/ self, [NotNull]byte[] other) {
             self.Clear();
@@ -754,6 +766,9 @@ namespace IronRuby.Builtins {
         [RubyMethod("%")]
         public static MutableString/*!*/ Format(StringFormatterSiteStorage/*!*/ storage, MutableString/*!*/ self, [NotNull]IList/*!*/ args) {
             StringFormatter formatter = new StringFormatter(storage, self.ConvertToString(), self.Encoding, args);
+            if (args is RubyArray) {
+                formatter.CheckArgumentArray();
+            }
             // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
             MutableString result = formatter.Format();
             GC.KeepAlive(formatter);
@@ -3242,7 +3257,7 @@ namespace IronRuby.Builtins {
 
             // TODO: optimize
             // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
-            MutableString kept = EncodeInPlace(fallbackStorage, toHash, toStr, self.Clone(), toEncoding, fromEncoding, options);
+            MutableString kept = Encode(fallbackStorage, toHash, toStr, self.Clone(), self, toEncoding, fromEncoding, options);
             GC.KeepAlive(fallbackStorage);
             return kept;
         }
@@ -3256,6 +3271,19 @@ namespace IronRuby.Builtins {
             [Optional]object toEncoding,
             [Optional]object fromEncoding,
             [Keywords, DefaultParameterValue(null), DefaultProtocol]IDictionary<object, object> options) {
+            return Encode(fallbackStorage, toHash, toStr, self, self, toEncoding, fromEncoding, options);
+        }
+
+        /// <summary>
+        /// <paramref name="self"/> is converted in place; <paramref name="source"/> is the string the
+        /// program asked to convert (#encode converts a copy of it), which a :fallback must leave as it is.
+        /// </summary>
+        private static MutableString/*!*/ Encode(
+            CallSiteStorage<Func<CallSite, object, object, object>>/*!*/ fallbackStorage,
+            ConversionStorage<IDictionary<object, object>>/*!*/ toHash,
+            ConversionStorage<MutableString>/*!*/ toStr,
+            MutableString/*!*/ self, MutableString/*!*/ source,
+            object toEncoding, object fromEncoding, IDictionary<object, object> options) {
 
             // The options are keywords only (Ruby 3.0's separation): a trailing positional Hash, or an object with
             // #to_hash, is an encoding to CRuby 4.0 and so "no implicit conversion of Hash into String". A keyword hash
@@ -3340,7 +3368,7 @@ namespace IronRuby.Builtins {
                 // are not valid in the encoding go through untouched rather than raising.
                 transcoded = Decorate(self, to, settings);
             } else {
-                transcoded = Transcode(fallbackStorage, toStr, self, from, to, settings);
+                transcoded = Transcode(fallbackStorage, toStr, self, source, from, to, settings);
             }
 
             if (settings.XmlMode == 'a') {
@@ -3521,7 +3549,7 @@ namespace IronRuby.Builtins {
         private static MutableString/*!*/ Transcode(
             CallSiteStorage<Func<CallSite, object, object, object>>/*!*/ fallbackStorage,
             ConversionStorage<MutableString>/*!*/ toStr,
-            MutableString/*!*/ self, RubyEncoding/*!*/ from, RubyEncoding/*!*/ to, TranscodeSettings settings) {
+            MutableString/*!*/ self, MutableString/*!*/ source, RubyEncoding/*!*/ from, RubyEncoding/*!*/ to, TranscodeSettings settings) {
 
             // MRI has no converter between a byte string and a character encoding in either
             // direction, so a byte above 0x7F coming out of ASCII-8BIT, and a character above
@@ -3564,7 +3592,7 @@ namespace IronRuby.Builtins {
             if (settings.XmlMode == 0 && CanTakeWhole(text, to, binarySource || binaryTarget)) {
                 result.Append(text);
             } else {
-                TranscodeByCharacter(fallbackStorage, toStr, text, result, encoder, from, to, settings, binarySource, binaryTarget);
+                TranscodeByCharacter(fallbackStorage, toStr, source, text, result, encoder, from, to, settings, binarySource, binaryTarget);
             }
 
             if (spellAtEnd) {
@@ -3589,9 +3617,11 @@ namespace IronRuby.Builtins {
 
         private static void TranscodeByCharacter(
             CallSiteStorage<Func<CallSite, object, object, object>>/*!*/ fallbackStorage,
-            ConversionStorage<MutableString>/*!*/ toStr, string/*!*/ text, MutableString/*!*/ result,
+            ConversionStorage<MutableString>/*!*/ toStr, MutableString/*!*/ source, string/*!*/ text, MutableString/*!*/ result,
             Encoding/*!*/ encoder, RubyEncoding/*!*/ from, RubyEncoding/*!*/ to, TranscodeSettings settings,
             bool binarySource, bool binaryTarget) {
+
+            int sourceLength = source.GetByteCount();
 
             var buffer = new char[2];
             for (int i = 0; i < text.Length; i++) {
@@ -3613,7 +3643,15 @@ namespace IronRuby.Builtins {
                 }
 
                 bool oversized = (binarySource || binaryTarget) && buffer[0] > 0x7f;
-                if (!oversized && CanEncode(encoder, buffer, charCount) && !EncodesToUndefined(to, encoder, buffer, charCount)) {
+                bool viaEucJP = !binarySource && buffer[0] > 0x7f && IsIso2022JP(to);
+                if (viaEucJP) {
+                    string jis = Iso2022JPCharacter(piece, to);
+                    if (jis != null) {
+                        result.Append(jis);
+                        continue;
+                    }
+                }
+                if (!oversized && !viaEucJP && CanEncode(encoder, buffer, charCount) && !EncodesToUndefined(to, encoder, buffer, charCount)) {
                     result.Append(piece);
                     continue;
                 }
@@ -3624,6 +3662,11 @@ namespace IronRuby.Builtins {
                 MutableString substitute = (settings.ReplaceUndefined && settings.Replacement != null)
                     ? null
                     : CallFallback(fallbackStorage, toStr, settings.Fallback, piece, from);
+                // MRI's transcoder reads on in the string it is converting, so a :fallback that
+                // changes its length is an error (Bug #22330, TestTranscode#test_fallback_modify_source_string).
+                if (settings.Fallback != null && source.GetByteCount() != sourceLength) {
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("string modified"));
+                }
                 if (substitute != null) {
                     string replacementText = substitute.ConvertToString();
                     // The substitute has to fit in the target encoding too.
@@ -3660,6 +3703,26 @@ namespace IronRuby.Builtins {
             RubyEncoding/*!*/ from, RubyEncoding/*!*/ to, bool binarySource) {
 
             var path = RubyExceptions.ConversionPath(from, to);
+
+            // MRI writes ISO-2022-JP from UTF-8 by way of EUC-JP and stateless-ISO-2022-JP. A
+            // character fails on the leg into EUC-JP, named by its code point, or on the one out of
+            // it, named by its EUC-JP bytes: a JIS X 0212 one, a half-width katakana.
+            if (!binarySource && IsIso2022JP(to) && path.Length >= 2 && path[path.Length - 2] == RubyEncoding.UTF8) {
+                var longer = new List<RubyEncoding>(path);
+                longer.Insert(longer.Count - 1, RubyEncoding.EUCJP);
+                longer.Insert(longer.Count - 1, RubyEncoding.GetRubyEncoding(RubyEncoding.CodePageStatelessISO2022JP));
+                path = longer.ToArray();
+                int eucStage = path.Length - 3;
+                try {
+                    byte[] euc = RubyEncoding.EUCJP.TranscodingEncoding.GetBytes(piece);
+                    return RubyExceptions.CreateUndefinedConversionError(RubyExceptions.InspectTranscodingBytes(euc), euc, path, eucStage);
+                } catch (EncoderFallbackException) {
+                    int point = Char.ConvertToUtf32(piece, 0);
+                    return RubyExceptions.CreateUndefinedConversionError(
+                        "U+" + point.ToString(point > 0xffff ? "X" : "X4", CultureInfo.InvariantCulture),
+                        Encoding.UTF8.GetBytes(piece), path, eucStage - 1);
+                }
+            }
 
             if (binarySource) {
                 var raw = new byte[] { (byte)piece[0] };
@@ -3724,6 +3787,16 @@ namespace IronRuby.Builtins {
             }
 
             string replacement = settings.ReplaceInvalid ? settings.GetReplacement(from, to).ConvertToString() : null;
+
+            if (from.CodePage == 50220 && from.Name == "ISO-2022-JP") {
+                // undef: :replace is honoured here only on its own (a :fallback or xml: is the old way's)
+                string undefReplacement = (settings.ReplaceUndefined && settings.Fallback == null && settings.XmlMode == 0)
+                    ? settings.GetReplacement(from, to).ConvertToString() : null;
+                string decoded = DecodeIso2022JP(bytes, from, to, strict, replacement, settings.ReplaceUndefined, undefReplacement);
+                if (decoded != null) {
+                    return decoded;
+                }
+            }
 
             // A dummy encoding is stateful or BOM-led: an escape sequence or a byte order mark
             // decides how the bytes after it are read, and .NET's stock decoder loses that when it
@@ -3922,6 +3995,182 @@ namespace IronRuby.Builtins {
         }
 
         /// <summary>
+        /// ISO-2022-JP read as MRI's iso2022jp_decoder reads it: ESC ( B, ESC ( J, ESC $ @ and ESC $ B
+        /// are the only escapes, SO, SI and bytes from 0x80 up are invalid anywhere, and between ESC $ B
+        /// and the next ESC ( only pairs of 0x21..0x7E are characters. .NET's decoder takes all of
+        /// that without a word (TestTranscode#test_iso_2022_jp). An invalid sequence is the error, or
+        /// the replacement, and what it reads again is read in the state it was found in. The valid
+        /// runs are decoded by the stock decoder, each after the escape that was in force; null when
+        /// that refuses one (a JIS row it has no character for), so that the caller reports it,
+        /// unless undef: :replace replaces each such pair (ReplaceUndefinedIso2022JPRun).
+        /// </summary>
+        private static string DecodeIso2022JP(byte[]/*!*/ bytes, RubyEncoding/*!*/ from, RubyEncoding/*!*/ to,
+            Encoding/*!*/ strict, string replacement, bool replaceUndefined, string undefReplacement) {
+
+            var result = new StringBuilder(bytes.Length);
+            byte[] escape = null;   // the designation in force: null for ASCII
+            bool doubleByte = false;
+            int runStart = 0;
+            byte[] runEscape = null;
+            int i = 0;
+
+            while (true) {
+                byte[] errorBytes = null, readAgain = null;
+                bool incomplete = false;
+                int next = i;
+                if (i < bytes.Length) {
+                    byte c = bytes[i];
+                    if (c == 0x1B) {
+                        if (i + 1 >= bytes.Length) {
+                            errorBytes = new byte[] { c };
+                            incomplete = true;
+                        } else if (bytes[i + 1] != (byte)'(' && bytes[i + 1] != (byte)'$') {
+                            errorBytes = new byte[] { c };
+                            readAgain = new byte[] { bytes[i + 1] };
+                            next = i + 1;
+                        } else if (i + 2 >= bytes.Length) {
+                            errorBytes = new byte[] { c, bytes[i + 1] };
+                            incomplete = true;
+                        } else {
+                            byte kind = bytes[i + 1], final = bytes[i + 2];
+                            bool ascii = kind == (byte)'(' && (final == (byte)'B' || final == (byte)'J');
+                            bool jis = kind == (byte)'$' && (final == (byte)'@' || final == (byte)'B');
+                            if (ascii || jis) {
+                                // the run so far ends here; the next one starts after the escape
+                                if (!AppendIso2022JPRun(result, strict, runEscape, bytes, runStart, i) &&
+                                    !ReplaceUndefinedIso2022JPRun(result, to, strict, runEscape, bytes, runStart, i, undefReplacement)) {
+                                    return UndefinedIso2022JPRun(from, to, strict, runEscape, bytes, runStart, i, replacement, replaceUndefined);
+                                }
+                                escape = new byte[] { c, kind, final };
+                                doubleByte = jis;
+                                i += 3;
+                                runStart = i;
+                                runEscape = escape;
+                                continue;
+                            }
+                            errorBytes = new byte[] { c, kind };
+                            readAgain = new byte[] { final };
+                            next = i + 2;
+                        }
+                    } else if (c == 0x0E || c == 0x0F || c >= 0x80 || (doubleByte && (c < 0x21 || c > 0x7E))) {
+                        errorBytes = new byte[] { c };
+                        next = i + 1;
+                    } else if (!doubleByte) {
+                        i++;
+                        continue;
+                    } else if (i + 1 >= bytes.Length) {
+                        errorBytes = new byte[] { c };
+                        incomplete = true;
+                    } else if (bytes[i + 1] < 0x21 || bytes[i + 1] > 0x7E) {
+                        errorBytes = new byte[] { c };
+                        readAgain = new byte[] { bytes[i + 1] };
+                        next = i + 1;
+                    } else {
+                        i += 2;
+                        continue;
+                    }
+                }
+
+                if (!AppendIso2022JPRun(result, strict, runEscape, bytes, runStart, i) &&
+                    !ReplaceUndefinedIso2022JPRun(result, to, strict, runEscape, bytes, runStart, i, undefReplacement)) {
+                    return UndefinedIso2022JPRun(from, to, strict, runEscape, bytes, runStart, i, replacement, replaceUndefined);
+                }
+                if (errorBytes == null) {
+                    return result.ToString();
+                }
+                if (replacement == null) {
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateInvalidByteSequenceError(
+                        from, FirstLegDestination(from, to), errorBytes, readAgain, incomplete));
+                }
+                result.Append(replacement);
+                if (incomplete) {
+                    return result.ToString();
+                }
+                i = next;
+                runStart = i;
+                runEscape = escape;
+            }
+        }
+
+        /// <summary>
+        /// MRI reads ISO-2022-JP by way of stateless-ISO-2022-JP and EUC-JP: a JIS pair with no
+        /// character is undefined on the leg out of EUC-JP, named by its EUC-JP bytes. Null (the
+        /// caller's old way) when the error is to be replaced and was not (into a Unicode encoding, undef: :replace with a
+        /// :fallback or xml:; into another, :invalid => :replace), or the run is not a JIS one.
+        /// </summary>
+        private static string UndefinedIso2022JPRun(RubyEncoding/*!*/ from, RubyEncoding/*!*/ to, Encoding/*!*/ strict,
+            byte[] escape, byte[]/*!*/ bytes, int start, int end, string replacement, bool replaceUndefined) {
+            var path = RubyExceptions.ConversionPath(from, to);
+            if ((to.IsUnicodeEncoding ? replaceUndefined : replacement != null) || escape == null || escape[1] != (byte)'$' || path.Length < 2 || path[1] != RubyEncoding.UTF8) {
+                return null;
+            }
+            for (int i = start; i + 1 < end; i += 2) {
+                if (!AppendIso2022JPRun(new StringBuilder(), strict, escape, bytes, i, i + 2)) {
+                    var longer = new List<RubyEncoding>(path);
+                    longer.Insert(1, RubyEncoding.EUCJP);
+                    longer.Insert(1, RubyEncoding.GetRubyEncoding(RubyEncoding.CodePageStatelessISO2022JP));
+                    byte[] euc = new byte[] { (byte)(bytes[i] | 0x80), (byte)(bytes[i + 1] | 0x80) };
+                    throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateUndefinedConversionError(
+                        RubyExceptions.InspectTranscodingBytes(euc), euc, longer.ToArray(), 2));
+                }
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// undef: :replace for a JIS run with a pair no character stands for: MRI replaces each such pair on the leg out of
+        /// EUC-JP and reads on, "a\e$B~~\e(Bb" is "a\uFFFDb" in UTF-8. Only into a Unicode encoding, which MRI reaches
+        /// by way of UTF-8 (into EUC-JP or Shift_JIS it writes the pair's bytes, which a .NET string cannot carry).
+        /// False if nothing was done.
+        /// </summary>
+        private static bool ReplaceUndefinedIso2022JPRun(StringBuilder/*!*/ result, RubyEncoding/*!*/ to, Encoding/*!*/ strict,
+            byte[] escape, byte[]/*!*/ bytes, int start, int end, string undefReplacement) {
+            if (undefReplacement == null || escape == null || escape[1] != (byte)'$' || !to.IsUnicodeEncoding) {
+                return false;
+            }
+            for (int i = start; i + 1 < end; i += 2) {
+                if (!AppendIso2022JPRun(result, strict, escape, bytes, i, i + 2)) {
+                    result.Append(undefReplacement);
+                }
+            }
+            return true;
+        }
+
+        private static bool AppendIso2022JPRun(StringBuilder/*!*/ result, Encoding/*!*/ strict, byte[] escape,
+            byte[]/*!*/ bytes, int start, int end) {
+            if (end <= start) {
+                return true;
+            }
+            if (escape != null && escape[1] == (byte)'$') {
+                // A JIS X 0208 run is read as MRI reads it, as EUC-JP (each byte | 0x80): its table
+                // has JIS 0x2171 as U+00A2 and 0x2141 as U+301C where .NET's ISO-2022-JP has the
+                // full-width U+FFE0 and U+FF5E.
+                var euc = new byte[end - start];
+                for (int i = 0; i < euc.Length; i++) {
+                    euc[i] = (byte)(bytes[start + i] | 0x80);
+                }
+                try {
+                    result.Append(RubyEncoding.EUCJP.StrictEncoding.GetString(euc));
+                    return true;
+                } catch (DecoderFallbackException) {
+                    return false;
+                }
+            }
+            int prefix = (escape != null) ? escape.Length : 0;
+            var run = new byte[prefix + end - start];
+            if (escape != null) {
+                Array.Copy(escape, run, prefix);
+            }
+            Array.Copy(bytes, start, run, prefix, end - start);
+            try {
+                result.Append(strict.GetString(run));
+                return true;
+            } catch (DecoderFallbackException) {
+                return false;
+            }
+        }
+
+        /// <summary>
         /// Invalid bytes fail on the first leg of the conversion, and MRI's error names that leg:
         /// EUC-JP to UTF-8 when the conversion was asked for from EUC-JP to ISO-8859-1.
         /// </summary>
@@ -3934,10 +4183,41 @@ namespace IronRuby.Builtins {
         }
 
         /// <summary>
+        /// MRI writes ISO-2022-JP by way of EUC-JP: a character is written if EUC-JP's table has
+        /// it as a JIS X 0208 pair (U+00A2 as 0x2171, where .NET's ISO-2022-JP takes U+FFE0 for
+        /// it). The character .NET's encoder writes as that pair, or null for one MRI leaves undefined.
+        /// </summary>
+        private static string Iso2022JPCharacter(string/*!*/ piece, RubyEncoding/*!*/ to) {
+            byte[] euc;
+            try {
+                euc = RubyEncoding.EUCJP.StrictEncoding.GetBytes(piece);
+            } catch (EncoderFallbackException) {
+                return null;
+            }
+            if (euc.Length != 2 || euc[0] < 0xA1 || euc[0] > 0xFE || euc[1] < 0xA1 || euc[1] > 0xFE) {
+                return null;
+            }
+            try {
+                return to.StrictEncoding.GetString(new byte[] { 0x1B, (byte)'$', (byte)'B', (byte)(euc[0] & 0x7F), (byte)(euc[1] & 0x7F) });
+            } catch (DecoderFallbackException) {
+                return null;
+            }
+        }
+
+        private static bool IsIso2022JP(RubyEncoding/*!*/ encoding) {
+            return encoding.CodePage == 50220 && encoding.Name == "ISO-2022-JP";
+        }
+
+        /// <summary>
         /// Whether .NET's table writes the character as one CRuby's converter leaves undefined in <paramref name="to"/>,
         /// and CRuby's converter from UTF-8 does not write this character so (UndefinedConversions.IsUndefinedTarget).
         /// </summary>
         private static bool EncodesToUndefined(RubyEncoding/*!*/ to, Encoding/*!*/ encoder, char[]/*!*/ buffer, int charCount) {
+            // MRI's ISO-2022-JP has no half-width katakana, which .NET's encoder writes as the
+            // full-width ones (TestTranscode#test_iso_2022_jp)
+            if (charCount == 1 && buffer[0] >= '\uFF61' && buffer[0] <= '\uFF9F' && IsIso2022JP(to)) {
+                return true;
+            }
             if (!UndefinedConversions.HasAny(to)) {
                 return false;
             }
@@ -4711,6 +4991,7 @@ namespace IronRuby.Builtins {
                 }
             }
             RequireValidEncoding(self);
+            regex.WarnHistoricalBinaryMatch(scope.RubyContext, self);
 
             MatchData match = regex.MatchFromCharacter(self, start, true);
             scope.GetInnerMostClosureScope().CurrentMatch = match;
@@ -4776,6 +5057,7 @@ namespace IronRuby.Builtins {
         public static object LastIndexOf(RubyScope/*!*/ scope, MutableString/*!*/ self, 
             [NotNull]RubyRegex/*!*/ regex, [DefaultProtocol, DefaultParameterValue(Int32.MaxValue)]int start) {
 
+            regex.WarnHistoricalBinaryMatch(scope.RubyContext, self);
             MatchData match = regex.LastMatchFromCharacter(self, start);
             scope.GetInnerMostClosureScope().CurrentMatch = match;
             return (match != null) ? ScriptingRuntimeHelpers.Int32ToObject(match.CharacterIndex) : null;
@@ -5572,6 +5854,7 @@ namespace IronRuby.Builtins {
         public static RubyArray/*!*/ Scan(RubyScope/*!*/ scope, MutableString/*!*/ self, [DefaultProtocol, NotNull]RubyRegex/*!*/ regex) {
             // Unlike #sub and #gsub, MRI's #scan refuses a broken receiver even for a String pattern.
             RequireValidEncoding(self);
+            regex.WarnHistoricalBinaryMatch(scope.RubyContext, self);
             // $~ is left at the last match, which has to keep the subject as it was
             IList<MatchData> matches = regex.Matches(self);
 
@@ -5594,6 +5877,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("scan")]
         public static object/*!*/ Scan(RubyScope/*!*/ scope, [NotNull]BlockParam/*!*/ block, MutableString/*!*/ self, [DefaultProtocol, NotNull]RubyRegex regex) {
             RequireValidEncoding(self);
+            regex.WarnHistoricalBinaryMatch(scope.RubyContext, self);
             var matchScope = scope.GetInnerMostClosureScope();
 
             IList<MatchData> matches = regex.Matches(self);

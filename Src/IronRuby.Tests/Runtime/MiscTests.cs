@@ -5553,6 +5553,25 @@ true
         }
 
         /// <summary>
+        /// A loaded exception is in the link table before its attributes are read, so its cause can refer
+        /// back to it; a chain of causes that comes back round is an ArgumentError, as MRI's
+        /// exception_loader says (CRuby's TestException#test_marshal_circular_cause).
+        /// </summary>
+        public void Marshal_ExceptionCircularCause1() {
+            TestOutput(@"
+dump = ""\x04\bo:\x11RuntimeError\b:\tmesgI\""\berr\x06:\x06ET:\abt[\x00:\ncause@\x05"".b
+p((Marshal.load(dump) rescue $!))
+e = (raise 'a' rescue (raise 'b' rescue $!))
+f = Marshal.load(Marshal.dump([e, e.cause]))
+p f, f[0].cause.equal?(f[1])
+", @"
+#<ArgumentError: circular causes>
+[#<RuntimeError: b>, #<RuntimeError: a>]
+true
+");
+        }
+
+        /// <summary>
         /// MRI keeps the backtrace of a raise in "bt_locations" and Marshal writes it: as a link to "bt"
         /// while that is still the raise's, as the raise's strings once #set_backtrace replaced it, and not
         /// at all for an exception never raised or raised with a backtrace of #raise's argument. It and the
@@ -12519,6 +12538,66 @@ $log
         }
 
         /// <summary>
+        /// The reports of exceptions out of at_exit blocks share one set of shown causes, as MRI's
+        /// rb_ec_exec_end_proc does: an exception already reported, or $! when they started, is not
+        /// reported again as a later one's cause. An exception out of Signal.trap(:EXIT), which runs
+        /// first, is reported after the blocks, which run with $! cleared; a return from a block at
+        /// the top level is "unexpected return" (CRuby's TestException#test_multiple_error_handle,
+        /// test_cause_in_exit_handler and test_cause_at_end).
+        /// </summary>
+        public void AtExit_ShownCauses1() {
+            var engine = Ruby.CreateEngine();
+            var log = (RubyArray)engine.Execute(@"
+$log = []
+$err = +''
+o = Object.new
+def o.write(*a) = ($err << a.join; 0)
+$stderr = o
+at_exit { $err.each_line { |l| $log << l.chomp.sub(/\A\S*( '[^']*')?: /, '') } }
+Signal.trap(:EXIT) { $log << ""trap:#{$!.inspect}""; raise 'TRAP' }
+at_exit { $log << ""1:#{$!.inspect}"" }
+at_exit { raise 'E1' }
+at_exit { begin; raise 'middle'; rescue => e; raise 'outer', cause: e; end }
+at_exit { raise 'E3' }
+at_exit { return }
+$log
+");
+            try {
+                engine.Runtime.Shutdown();
+            } catch (SystemExit) {
+                // the exit status the errors set
+            }
+            var entries = new System.Collections.Generic.List<string>();
+            foreach (var entry in log) {
+                entries.Add(entry.ToString());
+            }
+            AssertEquals(String.Join("|", entries),
+                "trap:nil|1:#<RuntimeError: E1>|unexpected return|E3 (RuntimeError)|outer (RuntimeError)|middle (RuntimeError)|E1 (RuntimeError)");
+        }
+
+        /// <summary>
+        /// An error out of Signal.trap(:EXIT) ends the program as an unhandled one does, with status 1, even when an at_exit
+        /// block run after it called exit: CRuby 4.0 exits 1 for `Signal.trap(:EXIT) { raise 'trap' }; at_exit { exit 3 }'.
+        /// </summary>
+        public void AtExit_TrapErrorStatus1() {
+            var engine = Ruby.CreateEngine();
+            engine.Execute(@"
+o = Object.new
+def o.write(*a) = 0
+$stderr = o
+Signal.trap(:EXIT) { raise 'trap' }
+at_exit { exit 3 }
+");
+            int status = -1;
+            try {
+                engine.Runtime.Shutdown();
+            } catch (SystemExit e) {
+                status = e.Status;
+            }
+            AssertEquals(status, 1);
+        }
+
+        /// <summary>
         /// Process.setrlimit takes a limit as MRI's rlimit_resource_value does: a Symbol or String names one of the RLIM_
         /// constants without its prefix (INFINITY, SAVED_MAX, SAVED_CUR), anything else is an ArgumentError naming it (CRuby's
         /// TestProcess#test_rlimit_value).
@@ -12869,6 +12948,157 @@ nil
 ""no stream to tell""
 ""no stream to set position""
 ""no stream to rewind""
+");
+        }
+
+        /// <summary>
+        /// A copy of ARGF (ARGF.dup) has its own ARGV and line number, and its reads leave $. as the
+        /// file's own #gets set it; an assignment to $. sets ARGF's line number; ARGF#eof? after
+        /// #skip opens the next file; the encodings before any file is opened are the default
+        /// external one; the in-place suffix is refused with a NUL in it, and a file that cannot be
+        /// moved aside is skipped with a warning (CRuby's TestArgf#test_argf, #test_lineno,
+        /// #test_lineno2, #test_eof, #test_encoding, #test_inplace_invalid_backup and
+        /// #test_inplace_rename_impossible).
+        /// </summary>
+        public void Argf_CopyLineNumber1() {
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |d|
+  files = [%w[1 2], %w[3 4]].each_with_index.map do |lines, i|
+    File.join(d, ""f#{i}"").tap { |f| File.binwrite(f, lines.map { |l| ""#{l}\n"" }.join) }
+  end
+  a = ARGF.class.new(*files)
+  p [a.external_encoding.is_a?(Encoding), a.internal_encoding.is_a?(Encoding)]
+  b = a.dup
+  p [a.gets, a.lineno, b.gets, b.lineno, $.]
+  p [a.gets, a.lineno, a.argv.size, b.argv.size]
+  b.lineno = 100
+  p [b.lineno, $.]
+  p a.internal_encoding
+  a.skip
+  p a.eof?
+  $. = 7
+  p [ARGF.lineno, a.lineno]
+  c = ARGF.class.new(*files)
+  begin
+    c.inplace_mode = ""a\0""
+  rescue ArgumentError => e
+    p e.message
+  end
+  c.inplace_mode = ""/\\:""
+  log = +""""
+  def log.write(*s) = concat(*s)
+  $stderr = log
+  p c.gets
+  $stderr = STDERR
+  p log.scan(/Can't rename (.+?) to (.+?): [^,\n]+, skipping file/).map { |x, y| [File.basename(x), y == x + ""/\\:""] }
+end
+", @"
+[true, true]
+[""1\n"", 1, ""1\n"", 1, 1]
+[""2\n"", 2, 1, 1]
+[100, 2]
+nil
+false
+[7, 2]
+""string contains null byte""
+nil
+[[""f0"", true], [""f1"", true]]
+");
+        }
+
+        /// <summary>
+        /// ARGF#lineno= converts its value as MRI's argf_set_lineno does (NUM2INT) before it is stored, on a copy as on ARGF:
+        /// a Float is truncated, #to_int is called, and a String or nil is a TypeError that leaves the line number alone.
+        /// </summary>
+        public void Argf_LinenoConversion1() {
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |d|
+  f = File.join(d, ""t"")
+  File.write(f, ""a\nb\n"")
+  a = ARGF.class.new(f)
+  begin
+    a.lineno = ""bad""
+  rescue TypeError => e
+    p e.message
+  end
+  p a.lineno
+  p(a.lineno = 2.7)
+  p a.lineno
+  a.gets
+  p [a.lineno, $.]
+  o = Object.new
+  def o.to_int = 5
+  a.lineno = o
+  p a.lineno
+  begin
+    a.lineno = BasicObject.new
+  rescue TypeError => e
+    p e.message
+  end
+  ARGF.lineno = 3.9
+  p [ARGF.lineno, $.]
+  begin
+    ARGF.lineno = nil
+  rescue TypeError => e
+    p e.message
+  end
+  p [ARGF.lineno, $.]
+end
+", @"
+""no implicit conversion of String into Integer""
+0
+2.7
+2
+[3, 1]
+5
+""no implicit conversion of BasicObject into Integer""
+[3, 3]
+""no implicit conversion from nil to integer""
+[3, 3]
+");
+        }
+
+        /// <summary>
+        /// Files that cannot be moved aside for in-place editing are skipped one after another without a frame each, as
+        /// MRI's next_argv loops: ten thousand of them do not exhaust the stack.
+        /// </summary>
+        public void Argf_InplaceSkipMany1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |d|
+  long = File.join(d, ""a"" * 250)
+  File.write(long, ""x\n"")
+  ok = File.join(d, ""ok"")
+  File.write(ok, ""1\n2\n"")
+  a = ARGF.class.new(*([long] * 10000), ok)
+  a.inplace_mode = "".bak.bak""
+  log = []
+  def log.write(*s) = (self << s.join; 0)
+  $stderr = log
+  lines = []
+  out = $stdout
+  while (l = a.gets)
+    lines << l
+    $stdout = out
+  end
+  $stderr = STDERR
+  p lines, log.size, log[0][/Can't rename .*?: (.*)/, 1]
+  p File.read(ok), File.exist?(ok + "".bak.bak"")
+end
+", @"
+[""1\n"", ""2\n""]
+10000
+""File name too long, skipping file""
+""""
+true
 ");
         }
 
@@ -13463,6 +13693,55 @@ p((""K"".dup.force_encoding(""UTF-16LE"").to_sym rescue $!))
 #<ArgumentError: invalid byte sequence in UTF-8: ""\xC3\xC3"">
 #<ArgumentError: invalid byte sequence in Shift_JIS: ""\x81"">
 :""\x4B""
+");
+        }
+
+        /// <summary>
+        /// The ruby2_keywords flag of a dumped Hash is the instance variable :K, and a :K dumped in an encoding that is not
+        /// ASCII compatible (UTF-7) is another symbol in MRI, so it does not flag the hash (CRuby's
+        /// TestMarshal#test_marshal_with_ruby2_keywords_hash). An object backed by native data - a Time subclass that aliased
+        /// _dump_data to _dump and undefined _dump - is a 'd' record of what its #_dump_data answers, which loads only through a
+        /// #_load_data (TestMarshal#test_unloadable_data).
+        /// </summary>
+        public void Marshal_DumpDataAndForeignFlag1() {
+            TestOutput(@"
+require 'ruby4'
+def r2(key: 1) = key
+data = Marshal.dump(Hash.ruby2_keywords_hash(key: 42))
+h = Marshal.load(data.sub(/:\x06K(?=T\z)/, ""I\\&\x06:\x0dencoding\""\x0aUTF-7""))
+p Hash.ruby2_keywords_hash?(h)
+begin; r2(*[h]); rescue ArgumentError => e; p e.message; end
+p Hash.ruby2_keywords_hash?(Marshal.load(data))
+c = Class.new(Time) { alias_method :_dump_data, :_dump; undef_method :_dump }
+D = c
+d = Marshal.dump(c.at(0))
+p d[0, 5], d.include?(""D"")
+begin; Marshal.load(d); rescue TypeError => e; p e.message; end
+c.class_eval { def _load_data(x) = (@x = x.bytesize) }
+p Marshal.load(d).instance_variable_get(:@x)
+t = c.at(0); t.instance_variable_set(:@a, 1)
+p Marshal.dump(t)[0, 3], Marshal.load(Marshal.dump(t)).instance_variable_get(:@a)
+p((Marshal.dump(Class.new(Time) { undef_method :_dump }.new) rescue $!.class))
+e = Class.new(Time) do
+  alias_method :_dump_data, :_dump
+  undef_method :_dump
+  def respond_to_missing?(name, priv) = name == :_load_data || super
+  def method_missing(name, *args) = name == :_load_data ? (@y = args[0].bytesize) : super
+end
+E = e
+p Marshal.load(Marshal.dump(e.at(0))).instance_variable_get(:@y)
+", @"
+false
+""wrong number of arguments (given 1, expected 0)""
+true
+""\x04\bd:\x06""
+true
+""class D needs to have instance method '_load_data'""
+8
+""\x04\bI""
+1
+TypeError
+8
 ");
         }
 

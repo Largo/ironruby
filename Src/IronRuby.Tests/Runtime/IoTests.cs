@@ -1502,6 +1502,45 @@ realdirpath: ./real/new
         }
 
         /// <summary>
+        /// Linux: Thread#native_thread_id is the thread's gettid(), the id /proc/self/task lists (the main thread's is the
+        /// process id), and Thread#name= names the native thread, which a thread that has ended no longer has (CRuby's
+        /// TestThread#test_thread_name_native and #test_thread_name_after_join). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Thread_NativeIdAndName1() {
+            if (!OperatingSystem.IsLinux()) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+p Thread.new { Thread.main.native_thread_id }.value == Process.pid
+p Thread.current.native_thread_id == Process.pid
+t = Thread.start { sleep }
+sleep 0.001 until t.stop?
+t.name = ""foo""
+p File.read(""/proc/self/task/#{t.native_thread_id}/comm"").chomp
+t.kill.join
+p t.native_thread_id
+tid = nil
+t1 = Thread.new { tid = Thread.current.native_thread_id }
+t1.join
+sleep 0.001 while File.exist?(""/proc/self/task/#{tid}"")
+q = Thread::Queue.new
+t2 = Thread.new { q.pop }
+sleep 0.001 until t2.stop?
+t1.name = ""bar""
+p File.read(""/proc/self/task/#{t2.native_thread_id}/comm"").chomp == ""bar""
+q << nil
+t2.join
+", @"
+true
+true
+""foo""
+nil
+false
+");
+        }
+
+        /// <summary>
         /// Linux: a link whose target is not there while the link itself can be stat'ed resolves to the link, as in MRI's
         /// realpath_rec (its fallback): /proc/PID/fd/N of a pipe reads "pipe:[1234]", and File.realpath of /dev/fd/N gives
         /// /proc/PID/fd/N rather than ENOENT. Expected output is CRuby 4.0's.
@@ -1749,6 +1788,175 @@ Encoding::InvalidByteSequenceError
 ""bc""
 ""abc""
 #<IOError: ungetbyte failed>
+");
+        }
+
+        /// <summary>
+        /// A write pipe whose reader is gone, with nothing written to it, flushes, closes and is
+        /// reopened onto without an error, as MRI's empty buffer is; a copy of STDERR reopened onto
+        /// it takes the pipe's mode and raises Errno::EPIPE rather than SIGPIPE (CRuby's
+        /// TestPipe#test_stdout_epipe). With bytes written the flush and the close still say
+        /// EPIPE.
+        /// </summary>
+        public void IO_EpipeAfterReopen1() {
+            TestOutput(@"
+require 'ruby4'
+r, w = IO.pipe
+r.close
+o = STDERR.dup
+o.reopen(w)
+begin
+  o.print ""foo\n""
+rescue => e
+  p e.class
+end
+o.close
+w.close
+p :closed
+r, w = IO.pipe
+w.sync = false
+w.write ""foo""
+r.close
+[-> { w.flush }, -> { w.close }].each { |f| f.call rescue p $!.class }
+r, w = IO.pipe
+w.write_nonblock ""x""
+w.syswrite ""y""
+r.close
+w.flush
+w.close
+p :quiet
+", @"
+Errno::EPIPE
+:closed
+Errno::EPIPE
+Errno::EPIPE
+:quiet
+");
+        }
+
+        /// <summary>
+        /// O_NOFOLLOW refuses a symbolic link with ELOOP, as open(2) does (CRuby's TestIO#test_nofollow).
+        /// </summary>
+        public void File_OpenNoFollow1() {
+            // File::NOFOLLOW is not defined on Windows (as in CRuby, which has no O_NOFOLLOW there)
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |d|
+  Dir.chdir(d) do
+    File.write(""f"", ""x"")
+    File.symlink(""f"", ""l"")
+    File.open(""f"", File::RDONLY | File::NOFOLLOW) { |f| p f.read }
+    begin
+      File.open(""l"", File::RDONLY | File::NOFOLLOW)
+    rescue SystemCallError => e
+      p e.message
+    end
+  end
+end
+", @"
+""x""
+""Too many levels of symbolic links @ rb_sysopen - l""
+");
+        }
+
+        /// <summary>
+        /// O_NOFOLLOW is for the open it is given to: a File opened or reopened with it and then reopened by path alone
+        /// follows a symbolic link, as MRI's rb_io_reopen does (its fmode keeps no such flag).
+        /// </summary>
+        public void File_ReopenNoFollow1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |d|
+  Dir.chdir(d) do
+    File.write(""f"", ""x\n"")
+    File.write(""g"", ""y\n"")
+    File.symlink(""g"", ""l"")
+    io = File.open(""f"")
+    io.reopen(""f"", File::RDONLY | File::NOFOLLOW)
+    io.reopen(""l"")
+    p io.read
+    io.close
+    c = File.open(""f"")
+    c.close
+    c.reopen(""f"", File::RDONLY | File::NOFOLLOW)
+    c.reopen(""l"")
+    p c.read
+    c.close
+    File.open(""f"", File::RDONLY | File::NOFOLLOW) do |f|
+      f.reopen(""l"")
+      p f.read
+    end
+  end
+end
+", @"
+""y\n""
+""y\n""
+""y\n""
+");
+        }
+
+        /// <summary>
+        /// IO#read(n, buffer) leaves the buffer as it was when Thread#kill ends the read while it
+        /// waits (CRuby's TestIO#test_read_buffer_error); a frozen buffer is still refused first.
+        /// </summary>
+        public void IO_ReadBufferKilled1() {
+            TestOutput(@"
+r, w = IO.pipe
+s = +""xxx""
+t = Thread.new { r.read(2, s) }
+Thread.pass until t.stop?
+t.kill
+t.join
+p s
+w.write ""abc""
+p r.read(2, s), s
+begin
+  r.read(1, """".freeze)
+rescue FrozenError => e
+  p e.class
+end
+p r.read(1)
+", @"
+""xxx""
+""ab""
+""ab""
+FrozenError
+""c""
+");
+        }
+
+        /// <summary>
+        /// puts to a $stdout whose #write takes one argument hands it the line and its end one at a
+        /// time, with MRI's deprecation warning under -w (rb_io_writev; TestIO#test_puts_old_write).
+        /// </summary>
+        public void IO_PutsOldWrite1() {
+            TestOutput(@"
+require 'ruby4'
+capture = +""""
+def capture.write(str) = self << str
+$VERBOSE = true
+Warning[:deprecated] = true
+log = +""""
+def log.write(*s) = concat(*s)
+$stderr = log
+$stdout = capture
+puts ""hey""
+puts ""there\n""
+$stdout = STDOUT
+$stderr = STDERR
+p capture
+puts log.lines.map { |l| l.sub(/\A.*?warning: /, """") }
+", @"
+""hey\nthere\n""
+"""".write is outdated interface which accepts just one argument
 ");
         }
     }

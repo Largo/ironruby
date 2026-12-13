@@ -562,6 +562,31 @@ false
         }
 
         /// <summary>
+        /// Requiring a file while $LOADED_FEATURES is frozen is MRI's RuntimeError from rb_provide_feature, not a FrozenError
+        /// from appending to the array (CRuby's TestRequire#test_frozen_loaded_features).
+        /// </summary>
+        public void Require_FrozenLoadedFeatures1() {
+            TestOutput(@"
+require 'ruby4'
+require ""tempfile""
+Tempfile.create([""frozen_features"", "".rb""]) do |t|
+  t.puts ""$frozen_feature_loaded = true""
+  t.close
+  $LOADED_FEATURES.freeze
+  begin
+    require t.path
+  rescue => e
+    p e.class, e.message, $frozen_feature_loaded
+  end
+end
+", @"
+RuntimeError
+""$LOADED_FEATURES is frozen; cannot append feature""
+true
+");
+        }
+
+        /// <summary>
         /// main.public and main.private in a wrapped load work on the wrapper module, where the file's methods went, as
         /// MRI's rb_top_main_class has it, rather than on Object (CRuby's TestRequire#test_private_in_wrapped_load).
         /// </summary>

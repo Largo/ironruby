@@ -1476,7 +1476,11 @@ namespace IronRuby.Runtime {
         internal RubyModule/*!*/ GetOrCreateModule(NamespaceTracker/*!*/ tracker) {
             Assert.NotNull(tracker);
 
-            lock (ModuleCacheLock) {
+            // Not ModuleCacheLock: a constant lookup asks for a namespace's module while it holds the class hierarchy
+            // lock (RubyModule.TryGetConstantNoAutoloadCheck), and a thread creating the class of a CLR type takes the
+            // two the other way round (GetOrCreateClass), which deadlocked threads that started resolving constants
+            // together (CRuby's test/ruby/lbtest.rb). Only _namespaceCache is touched here, and CreateModule locks nothing.
+            lock (NamespaceCacheLock) {
                 return GetOrCreateModuleNoLock(tracker);
             }
         }
@@ -3547,6 +3551,14 @@ namespace IronRuby.Runtime {
         }
 
         /// <summary>
+        /// MRI's rb_str_quote_unprintable, what rb_sprintf's "% "PRIsVALUE writes for a String: the string itself, or
+        /// escaped when it holds non-ASCII content in an encoding other than the one output is read in.
+        /// </summary>
+        public MutableString/*!*/ QuoteUnprintable(MutableString/*!*/ str) {
+            return EscapeInspectResult(str);
+        }
+
+        /// <summary>
         /// MRI's rb_inspect: a result with non-ASCII content in an encoding other than the one
         /// output is read in (default internal, else default external) comes back escaped by
         /// rb_str_escape, as US-ASCII, so that Array#inspect or p never mix incompatible encodings.
@@ -4239,6 +4251,12 @@ namespace IronRuby.Runtime {
         /// $stderr are IO objects of its own over the same streams (CRuby's rb_io_prep_stdio).
         /// </summary>
         public RubyIO InitialStandardInput { get; private set; }
+
+        /// <summary>
+        /// The main program, when it was read from standard input (`ruby -`): the bytes after its
+        /// __END__ are what STDIN, which is DATA then, goes on to read.
+        /// </summary>
+        internal byte[] StandardInputProgram { get; set; }
         public RubyIO InitialStandardOutput { get; private set; }
         public RubyIO InitialStandardErrorOutput { get; private set; }
 
@@ -5206,6 +5224,10 @@ namespace IronRuby.Runtime {
             if (!SameStrings(_options.WarningCategoryFlags, pool.WarningCategoryFlags)) {
                 InitializeWarningCategories();
             }
+            // a -i on the script's #! line turns in-place editing on as the command line's does: $-i is ARGF's
+            if (_options.InplaceMode != null && _options.InplaceMode != pool.InplaceMode) {
+                SetGlobalVariable(null, "-i", MutableString.Create(_options.InplaceMode, GetPathEncoding()));
+            }
         }
 
         private static bool SameStrings(IList<string>/*!*/ a, IList<string>/*!*/ b) {
@@ -5526,21 +5548,26 @@ namespace IronRuby.Runtime {
 
         private void RunShutdownHandlers(ref SystemExit lastSystemExit, ref Exception lastException) {
 
-            // `Signal.trap("EXIT")' runs before the at_exit blocks, as MRI's does.
+            // `Signal.trap("EXIT")' runs before the at_exit blocks, as MRI's rb_ec_teardown runs it. An
+            // exception out of it is put aside: the at_exit blocks run with $! cleared, and it is
+            // reported after them and becomes $!.
+            Exception trapError = null;
             var exitHandler = ExitSignalHandler;
             if (exitHandler != null) {
                 ExitSignalHandler = null;
                 try {
                     exitHandler();
-                } catch (SystemExit e) {
-                    CurrentException = e;
-                    lastSystemExit = e;
                 } catch (Exception e) {
-                    CurrentException = e;
-                    lastException = e;
-                    _runtimeErrorSink.WriteMessage(MutableString.CreateMutable(FormatException(e), RubyEncoding.UTF8));
+                    trapError = e;
+                    CurrentException = null;
                 }
             }
+
+            // MRI's rb_ec_exec_end_proc shares one set of shown causes among the reports of the at_exit
+            // blocks: the exception that was $! when they started and each one reported before are not
+            // reported again as a later one's cause.
+            var shownCauses = new HashSet<Exception>(ReferenceEqualityComparer<Exception>.Instance);
+            Exception errinfo = CurrentException;
 
             // Last registered, first run - one at a time, so that a handler registered by another
             // handler runs right after it rather than after all the rest.
@@ -5564,15 +5591,48 @@ namespace IronRuby.Runtime {
                         // it in errinfo for them.
                         CurrentException = e;
                         lastSystemExit = e;
+                        errinfo = e;
                     } catch (Exception e) {
-			            CurrentException = e;
+                        CurrentException = e;
                         lastException = e;
+                        if (errinfo != null) {
+                            shownCauses.Add(errinfo);
+                        }
+                        errinfo = e;
                         // TODO: GetIdentifierEncoding
-                        _runtimeErrorSink.WriteMessage(MutableString.CreateMutable(FormatException(e), RubyEncoding.UTF8));
+                        _runtimeErrorSink.WriteMessage(MutableString.CreateMutable(
+                            IsUnexpectedTopLevelReturn(handler, e) ? FormatUnexpectedReturn(handler) : FormatException(e, shownCauses),
+                            RubyEncoding.UTF8
+                        ));
                     }
                 }
             }
 
+            if (trapError != null) {
+                CurrentException = trapError;
+                var exit = trapError as SystemExit;
+                if (exit != null) {
+                    lastSystemExit = exit;
+                } else {
+                    // it ends the program as the last error does, whatever exit an at_exit block called
+                    lastSystemExit = null;
+                    lastException = trapError;
+                    _runtimeErrorSink.WriteMessage(MutableString.CreateMutable(FormatException(trapError), RubyEncoding.UTF8));
+                }
+            }
+        }
+
+        /// <summary>
+        /// A return from an at_exit block written at the top of a file is MRI's TAG_RETURN, not a
+        /// LocalJumpError: error_handle reports it as "file: unexpected return", without a line.
+        /// </summary>
+        private static bool IsUnexpectedTopLevelReturn(Proc/*!*/ handler, Exception/*!*/ e) {
+            var jump = e as LocalJumpError;
+            return jump != null && jump.Reason == "return" && handler.LocalScope.FlowControlScope is RubyTopLevelScope;
+        }
+
+        private static string/*!*/ FormatUnexpectedReturn(Proc/*!*/ handler) {
+            return (handler.SourcePath ?? "-") + ": unexpected return\n";
         }
 
         public override void Shutdown() {
@@ -5689,11 +5749,20 @@ namespace IronRuby.Runtime {
         /// </code>
         /// </remarks>
         public override string/*!*/ FormatException(Exception/*!*/ exception) {
+            return FormatException(exception, null);
+        }
+
+        /// <summary>
+        /// The report of <paramref name="exception"/>, leaving out the causes in <paramref name="shownCauses"/>
+        /// and adding those it reports to it (MRI's rb_error_write0 with a shown_causes set).
+        /// </summary>
+        internal string/*!*/ FormatException(Exception/*!*/ exception, HashSet<Exception> shownCauses) {
             StringBuilder sb = new StringBuilder();
             AppendExceptionReport(sb, exception);
 
             // MRI follows the report with the exception's causes, each reported the same way:
-            var shown = new HashSet<Exception>(ReferenceEqualityComparer<Exception>.Instance) { exception };
+            var shown = shownCauses ?? new HashSet<Exception>(ReferenceEqualityComparer<Exception>.Instance);
+            shown.Add(exception);
             Exception cause = exception;
             while ((cause = RubyExceptionData.GetInstance(cause).Cause) != null && shown.Add(cause)) {
                 AppendExceptionReport(sb, cause);

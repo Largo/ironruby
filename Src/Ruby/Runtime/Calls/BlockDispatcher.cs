@@ -192,6 +192,12 @@ namespace IronRuby.Runtime.Calls {
         public string[] OuterVariableNames { get; internal set; }
 
         /// <summary>
+        /// The label of the block's frame ("block in &lt;main&gt;"), for the frame a lambda's arity error starts with
+        /// (RubyOps.CheckLambdaArity); null for a block made without one.
+        /// </summary>
+        internal string FrameLabel { get; set; }
+
+        /// <summary>
         /// Those of <see cref="OuterVariableNames"/> the block assigns to; null if none.
         /// </summary>
         public string[] AssignedOuterVariableNames { get; internal set; }

@@ -1037,6 +1037,11 @@ namespace IronRuby.Builtins {
                 throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative level ({0})", skipFrames));
             }
 
+            // no frames asked for is an empty array however deep the level is (MRI's ec_backtrace_to_ary)
+            if (length == 0) {
+                return new RubyArray();
+            }
+
             // caller(n, length) and caller_locations(n, length): the frames past the last one asked for are not made
             // (most of the cost on a deep stack, after the CLR's walk itself).
             var frames = (length > 0) ? RubyExceptionData.CreateBacktrace(context, skipFrames, length) : RubyExceptionData.CreateBacktrace(context, skipFrames);
@@ -1228,11 +1233,25 @@ namespace IronRuby.Builtins {
         [RubyStackTraceHidden]
         [ReceivesKeywords]
         public static void RaiseException(RespondToStorage/*!*/ respondToStorage, UnaryOpStorage/*!*/ storage0, BinaryOpStorage/*!*/ storage1,
-            CallSiteStorage<Action<CallSite, Exception, object>>/*!*/ setBackTraceStorage,
+            CallSiteStorage<Action<CallSite, Exception, object>>/*!*/ setBackTraceStorage, UnaryOpStorage/*!*/ backtraceStorage,
             RubyScope/*!*/ scope, object self, params object[]/*!*/ args) {
 
             RubyContext context = scope.RubyContext;
             Exception exception = CreateExceptionToRaise(respondToStorage, storage0, storage1, setBackTraceStorage, context, args);
+
+            // MRI's setup_exception asks the exception for the backtrace it already has (rb_get_backtrace),
+            // which calls a #backtrace the program wrote in place of the built-in one. It does so under a tag of
+            // its own and drops what that call raises: `def backtrace(a)' still raises the exception asked for
+            // (TestException#test_wrong_backtrace).
+            var backtraceMethod = context.GetImmediateClassOf(exception).ResolveMethod("backtrace", VisibilityContext.AllVisible).Info;
+            if (backtraceMethod != null && !(backtraceMethod is RubyLibraryMethodInfo)) {
+                var site = backtraceStorage.GetCallSite("backtrace");
+                try {
+                    site.Target(site, exception);
+                } catch (Exception e) when (!(e is StackUnwinder)) {
+                    // ignored, as by setup_exception
+                }
+            }
             if ((TracePoint.ActiveEvents & (int)TraceEvents.Raise) != 0) {
                 TracePoint.OnException(TraceEvents.Raise, scope, context, exception);
             }
@@ -1787,6 +1806,20 @@ namespace IronRuby.Builtins {
         public static object ArgfReadline(CallSiteStorage<Func<CallSite, object, RubyArray, object>>/*!*/ storage,
             RubyScope/*!*/ scope, object self, params object[]/*!*/ args) {
             return ArgfRead(storage, scope, self, "__ir_readline__", args);
+        }
+
+        /// <summary>
+        /// The global ARGF's line number (argf.rb), which an assignment to $. sets too.
+        /// </summary>
+        [RubyMethod("__ir_argf_lineno__", RubyMethodAttributes.PrivateInstance)]
+        public static int GetArgfLineNumber(RubyContext/*!*/ context, object self) {
+            return context.InputProvider.ArgfLineNumber;
+        }
+
+        [RubyMethod("__ir_argf_lineno__=", RubyMethodAttributes.PrivateInstance)]
+        public static int SetArgfLineNumber(RubyContext/*!*/ context, object self, int value) {
+            context.InputProvider.ArgfLineNumber = value;
+            return value;
         }
 
         private static object ArgfRead(CallSiteStorage<Func<CallSite, object, RubyArray, object>>/*!*/ storage,
@@ -3626,7 +3659,15 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("abort", RubyMethodAttributes.PrivateInstance)]
         [RubyMethod("abort", RubyMethodAttributes.PublicSingleton)]
-        public static void Abort(object/*!*/ self) {
+        public static void Abort(BinaryOpStorage/*!*/ writeStorage, object/*!*/ self) {
+            // MRI's rb_f_abort: in a rescue clause, a bare abort first prints the exception being handled ($!) as an
+            // uncaught one would be printed ([Bug #16424]), then exits as exit(1) does.
+            RubyContext context = writeStorage.Context;
+            Exception current = context.CurrentException;
+            if (current != null) {
+                var site = writeStorage.GetCallSite("write", 1);
+                site.Target(site, context.StandardErrorOutput, MutableString.Create(context.FormatException(current), RubyEncoding.UTF8));
+            }
             Exit(self, 1);
         }
 

@@ -448,8 +448,28 @@ namespace IronRuby.Runtime {
         public static string/*!*/ InspectTranscodingBytes(byte[]/*!*/ bytes) {
             var result = new StringBuilder(bytes.Length + 2);
             result.Append('"');
-            foreach (byte b in bytes) {
-                if (b >= 0x20 && b < 0x7f && b != (byte)'"' && b != (byte)'\\') {
+            // rb_str_dump: the escapes a double-quoted literal has, \xHH for any other byte
+            for (int i = 0; i < bytes.Length; i++) {
+                byte b = bytes[i];
+                switch (b) {
+                    case (byte)'"': result.Append("\\\""); continue;
+                    case (byte)'\\': result.Append("\\\\"); continue;
+                    case (byte)'\n': result.Append("\\n"); continue;
+                    case (byte)'\r': result.Append("\\r"); continue;
+                    case (byte)'\t': result.Append("\\t"); continue;
+                    case 0x0C: result.Append("\\f"); continue;
+                    case 0x0B: result.Append("\\v"); continue;
+                    case 0x08: result.Append("\\b"); continue;
+                    case 0x07: result.Append("\\a"); continue;
+                    case 0x1B: result.Append("\\e"); continue;
+                    case (byte)'#':
+                        if (i + 1 < bytes.Length && (bytes[i + 1] == (byte)'{' || bytes[i + 1] == (byte)'$' || bytes[i + 1] == (byte)'@')) {
+                            result.Append('\\');
+                        }
+                        result.Append('#');
+                        continue;
+                }
+                if (b >= 0x20 && b < 0x7f) {
                     result.Append((char)b);
                 } else {
                     result.Append("\\x").Append(b.ToString("X2", CultureInfo.InvariantCulture));

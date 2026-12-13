@@ -280,6 +280,11 @@ namespace IronRuby.Builtins {
                         }
                     }
                     int written = WriteFileOnce(buffer.Slice(0, chunk), true);
+                    if (written > 0) {
+                        // Only here, not in WriteOnce: MRI's syswrite and write_nonblock go around
+                        // its write buffer, so a later flush has nothing to report a gone reader for.
+                        _wroteSinceFlush = true;
+                    }
                     buffer = buffer.Slice(written);
                 }
             }
@@ -479,9 +484,26 @@ namespace IronRuby.Builtins {
             }
         }
 
-        /// <summary>Nothing to do: this stream holds no buffer of its own.</summary>
+        // Whether bytes went out since the last Flush: only then can Flush report a reader that
+        // went away after them, as a flush of MRI's write buffer does (DescriptorStream does the same).
+        private volatile bool _wroteSinceFlush;
+
+        /// <summary>
+        /// This stream holds no buffer of its own: WriteFile has handed everything to the pipe already.
+        /// But MRI buffers a non-sync IO's writes, so its flush (and the close that does one) is where a
+        /// reader that has gone meanwhile shows up as EPIPE: after a write, a pipe whose other end is
+        /// closing reports it here too. With nothing written since the last flush it raises nothing.
+        /// </summary>
         public override void Flush() {
-            // Nothing is buffered here; WriteFile has handed everything to the pipe already.
+            if (_wroteSinceFlush && !_closed) {
+                bool readerGone;
+                GetWriteRoom(SafeFileHandle, out readerGone);
+                if (readerGone) {
+                    // the flag stays set, so the close after this flush reports EPIPE too, as DescriptorStream does
+                    throw new IOException("write failed", DescriptorStream.EPIPE);
+                }
+                _wroteSinceFlush = false;
+            }
         }
 
         #endregion

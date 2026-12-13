@@ -44,6 +44,11 @@ namespace IronRuby.StandardLibrary.Threading {
         protected int _waiting;
         protected bool _closed;
 
+        // MRI's queue_ptr check: what Queue.allocate makes, or a subclass whose #initialize does not call super, has no
+        // buffer until Queue#initialize gives it one, and every method that reads or writes the buffer raises meanwhile.
+        protected bool _initialized;
+
+        /// <summary>What Class#allocate makes (and a Ruby subclass is allocated with): not initialized yet.</summary>
         public RubyQueue() {
             _queue = new Queue<object>();
         }
@@ -63,6 +68,16 @@ namespace IronRuby.StandardLibrary.Threading {
             }
         }
         internal bool Closed { get { return _closed; } }
+
+        /// <summary>
+        /// MRI's "#&lt;Thread::Queue:0x...&gt; not initialized" (a TypeError) for a queue no #initialize has set up.
+        /// </summary>
+        internal void RequireInitialized(RubyContext/*!*/ context) {
+            if (!_initialized) {
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("{0} not initialized",
+                    context.Inspect(this).ToString()));
+            }
+        }
 
         protected void CheckOpen() {
             if (_closed) {
@@ -213,25 +228,29 @@ namespace IronRuby.StandardLibrary.Threading {
         [RubyConstructor]
         [MethodImpl(MethodImplOptions.NoInlining)]
         public static RubyQueue/*!*/ CreateQueue(RubyClass/*!*/ self) {
-            return new RubyQueue();
+            return new RubyQueue() { _initialized = true };
         }
 
         [RubyConstructor]
         [MethodImpl(MethodImplOptions.NoInlining)]
         public static RubyQueue/*!*/ CreateQueue(ConversionStorage<IList>/*!*/ toA, RubyContext/*!*/ context, RubyClass/*!*/ self, object items) {
-            RubyQueue result = new RubyQueue();
+            RubyQueue result = new RubyQueue() { _initialized = true };
             Fill(toA, context, result, items);
             return result;
         }
 
         [RubyMethod("initialize", RubyMethodAttributes.PrivateInstance)]
         public static RubyQueue/*!*/ Reinitialize(RubyQueue/*!*/ self) {
+            self._initialized = true;
             return self;
         }
 
         [RubyMethod("initialize", RubyMethodAttributes.PrivateInstance)]
         public static RubyQueue/*!*/ Reinitialize(ConversionStorage<IList>/*!*/ toA, RubyContext/*!*/ context, RubyQueue/*!*/ self, object items) {
+            // MRI converts the argument before it sets up the queue: a failed first #initialize leaves
+            // the queue uninitialized.
             Fill(toA, context, self, items);
+            self._initialized = true;
             return self;
         }
 
@@ -263,7 +282,11 @@ namespace IronRuby.StandardLibrary.Threading {
         [RubyMethod("enq")]
         [RubyMethod("push")]
         [RubyMethod("<<")]
-        public static RubyQueue/*!*/ Enqueue(RubyQueue/*!*/ self, object value) {
+        public static RubyQueue/*!*/ Enqueue(RubyContext/*!*/ context, RubyQueue/*!*/ self, object value) {
+            // MRI checks for a closed queue first: #close works on a queue no #initialize set up,
+            // and a push to it then raises ClosedQueueError, not "not initialized".
+            self.CheckOpen();
+            self.RequireInitialized(context);
             self.Enqueue(value);
             return self;
         }
@@ -271,7 +294,8 @@ namespace IronRuby.StandardLibrary.Threading {
         [RubyMethod("deq")]
         [RubyMethod("pop")]
         [RubyMethod("shift")]
-        public static object Dequeue(RubyQueue/*!*/ self, [Optional]bool nonBlocking) {
+        public static object Dequeue(RubyContext/*!*/ context, RubyQueue/*!*/ self, [Optional]bool nonBlocking) {
+            self.RequireInitialized(context);
             if (nonBlocking) {
                 lock (self._queue) {
                     if (self._queue.Count == 0) {
@@ -291,6 +315,7 @@ namespace IronRuby.StandardLibrary.Threading {
         [RubyMethod("pop")]
         [RubyMethod("shift")]
         public static object Dequeue(RubyContext/*!*/ context, RubyQueue/*!*/ self, [Keywords, NotNull]Hash/*!*/ options) {
+            self.RequireInitialized(context);
             return self.Dequeue(GetTimeoutMilliseconds(context, GetTimeoutOption(context, options)));
         }
 
@@ -322,14 +347,16 @@ namespace IronRuby.StandardLibrary.Threading {
 
         [RubyMethod("size")]
         [RubyMethod("length")]
-        public static int GetCount(RubyQueue/*!*/ self) {
+        public static int GetCount(RubyContext/*!*/ context, RubyQueue/*!*/ self) {
+            self.RequireInitialized(context);
             lock (self._queue) {
                 return self._queue.Count;
             }
         }
 
         [RubyMethod("clear")]
-        public static RubyQueue/*!*/ Clear(RubyQueue/*!*/ self) {
+        public static RubyQueue/*!*/ Clear(RubyContext/*!*/ context, RubyQueue/*!*/ self) {
+            self.RequireInitialized(context);
             lock (self._queue) {
                 self._queue.Clear();
                 Monitor.PulseAll(self._queue);
@@ -338,8 +365,8 @@ namespace IronRuby.StandardLibrary.Threading {
         }
 
         [RubyMethod("empty?")]
-        public static bool IsEmpty(RubyQueue/*!*/ self) {
-            return GetCount(self) == 0;
+        public static bool IsEmpty(RubyContext/*!*/ context, RubyQueue/*!*/ self) {
+            return GetCount(context, self) == 0;
         }
 
         [RubyMethod("num_waiting")]

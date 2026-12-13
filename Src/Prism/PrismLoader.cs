@@ -97,10 +97,17 @@ namespace IronRuby.Prism {
         /// </summary>
         public const uint ContentsEager = 2;
 
-        private PrismLoader(byte[]/*!*/ buffer, bool lazyDefBodies) {
+        private PrismLoader(byte[]/*!*/ buffer, bool lazyDefBodies, Encoding identifierEncoding) {
             _buffer = buffer;
             _lazyDefBodies = lazyDefBodies;
+            _identifierEncoding = identifierEncoding;
         }
+
+        // The encoding the source's bytes were made with, when it is not UTF-8: prism's constant pool
+        // holds identifiers as those bytes, which have to be read back the same way to name the same
+        // constant or method as a String in that encoding does (Module#const_set with an ISO-8859-15
+        // name, then `m::Name' in an eval of ISO-8859-15 source).
+        private readonly Encoding _identifierEncoding;
 
         public static PrismParseResult/*!*/ LoadParse(byte[]/*!*/ serialized) {
             return LoadParse(serialized, false);
@@ -111,7 +118,14 @@ namespace IronRuby.Prism {
         /// DeferredBodyLoader set: <see cref="LoadDeferredBody"/> builds the body when it is needed.
         /// </summary>
         public static PrismParseResult/*!*/ LoadParse(byte[]/*!*/ serialized, bool lazyDefBodies) {
-            var loader = new PrismLoader(serialized, lazyDefBodies);
+            return LoadParse(serialized, lazyDefBodies, null);
+        }
+
+        /// <summary>
+        /// <paramref name="identifierEncoding"/>: what the source was encoded with, if not UTF-8 (null).
+        /// </summary>
+        public static PrismParseResult/*!*/ LoadParse(byte[]/*!*/ serialized, bool lazyDefBodies, Encoding identifierEncoding) {
+            var loader = new PrismLoader(serialized, lazyDefBodies, identifierEncoding);
             return loader.Load();
         }
 
@@ -321,7 +335,7 @@ namespace IronRuby.Prism {
                 int entry = (int)_cpoolBase + index * 8;
                 int start = (int)BitConverter.ToUInt32(_buffer, entry);
                 int length = (int)BitConverter.ToUInt32(_buffer, entry + 4);
-                result = _constants[index] = Encoding.UTF8.GetString(_buffer, start, length);
+                result = _constants[index] = (_identifierEncoding ?? Encoding.UTF8).GetString(_buffer, start, length);
             }
             return result;
         }

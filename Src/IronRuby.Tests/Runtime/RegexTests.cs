@@ -1645,6 +1645,42 @@ nil
         }
 
         /// <summary>
+        /// A regexp literal whose pattern is all literal text is compiled with the file, as MRI's is: a character class
+        /// left open, or a folded pattern that is not valid in its encoding, is a SyntaxError even where the literal is
+        /// never reached (CRuby's TestSyntax#test_invalid_regexp, TestParse#test_invalid_character_regexp_error).
+        /// </summary>
+        public void Regex_StaticLiteralErrors1() {
+            TestOutput(@"
+def t(src)
+  eval(""BEGIN{throw :tag, :ok}\n"" + src)
+rescue SyntaxError => e
+  e.message.lines.first.sub(/\A.*?:\d+: /, '')
+end
+puts catch(:tag) { t('/[/=~s') }
+puts catch(:tag) { t('/a[/') }
+puts catch(:tag) { t('/#{""\xcd""}/') }
+p catch(:tag) { t('/[a]\]/') }
+p catch(:tag) { t(""/caf\u00e9[/"") } == ""premature end of char-class: /caf\u00e9[/""
+# in US-ASCII source a string with a byte above 0x7F is binary, and so is the regexp: no error
+p eval((+'/[#{""\x80""}]/').force_encoding('US-ASCII')).encoding
+p eval((+'/a#{""\xcd""}b/').force_encoding('US-ASCII')).source.bytes
+# folded text is read in its own encoding: a UTF-8 string makes a UTF-8 regexp in EUC-JP source
+p eval((+'/#{""\u3042""}/').force_encoding('EUC-JP')).encoding
+p eval((+'/a#{""\u3042""}/').force_encoding('EUC-JP')).source == ""a\u3042""
+", @"
+premature end of char-class: /[/
+premature end of char-class: /a[/
+invalid multibyte character: /\xCD/
+:ok
+true
+#<Encoding:BINARY (ASCII-8BIT)>
+[97, 205, 98]
+#<Encoding:UTF-8>
+true
+");
+        }
+
+        /// <summary>
         /// In extended mode a { that Onigmo does not read as an interval (a{ 2}, a{1, 2}) is a literal, and the white space
         /// skipped after it does not make one (a{2} for .NET); a {2} is still a repeat of a. Expected output is CRuby 4.0's.
         /// </summary>

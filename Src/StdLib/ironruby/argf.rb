@@ -25,6 +25,7 @@ ARGF_CLASS = Class.new do
     @__ended__ = false        # there is nothing left to open
     @__spent__ = true
     @__lineno__ = 0
+    @__global__ = false       # the ARGF, whose line number $. = sets (see __lineno__)
     @__binmode__ = false
     @__external__ = nil
     @__internal__ = nil
@@ -33,6 +34,17 @@ ARGF_CLASS = Class.new do
     @__saved_stdout__ = nil
     @__backup_name__ = nil
   end
+
+  # MRI's argf_initialize_copy: the copy reads from where the original is, but has its own
+  # ARGV to go on with, and its own line number.
+  def initialize_copy(original)
+    super
+    @__argv__ = @__argv__.dup
+    @__lineno__ = __lineno__
+    @__global__ = false
+    self
+  end
+  private :initialize_copy
 
   def argv
     @__argv__
@@ -95,7 +107,9 @@ ARGF_CLASS = Class.new do
   # one has been read to its end - as MRI's next_argv does before each of them.
   def rewind
     raise ArgumentError, "no stream to rewind" unless prepare_current
-    @__lineno__ -= @__current__.lineno
+    # MRI's argf_rewind (and rb_io_rewind for ARGF's own file): the line number goes back by
+    # what was read of this file; $. is left as it was
+    self.__lineno__ = __lineno__ - @__current__.lineno
     @__current__.rewind
   end
 
@@ -119,20 +133,66 @@ ARGF_CLASS = Class.new do
   # two files it is true twice.  So it opens a first file if none is open yet,
   # but never steps over one that has been read to the end.
   def eof?
-    open_first
+    # MRI's argf_eof starts with next_argv: after ARGF.skip or ARGF.close that is the next file
+    open_next if @__spent__ && !@__ended__
     raise IOError, "closed stream" if @__current__.nil? || @__current__.closed?
     @__current__.eof?
   end
   alias_method :eof, :eof?
 
   def lineno
-    @__lineno__
+    __lineno__
   end
 
+  # MRI's argf_set_lineno sets this ARGF's last_lineno, which is $. only for ARGF itself. The
+  # value is NUM2INT'd first, for a copy as for ARGF (`lineno = 2.7` is 2, a String a TypeError).
   def lineno=(value)
-    @__lineno__ = value
-    $. = value
+    n = __lineno_int__(value)
+    self.__lineno__ = n
+    $. = n if @__global__
+    value
   end
+
+  # The line number. ARGF's own lives with $. in the runtime (MRI's ARGF.lineno, which an
+  # assignment to $. sets as well); a copy's is its own.
+  def __lineno__
+    @__global__ ? __ir_argf_lineno__ : @__lineno__
+  end
+
+  def __lineno__=(value)
+    if @__global__
+      self.__ir_argf_lineno__ = value
+    else
+      @__lineno__ = value
+    end
+  end
+  # MRI's NUM2INT: an Integer within an int's range, a Float truncated, nil a TypeError of its
+  # own, anything else what an implicit #to_int answers.
+  def __lineno_int__(value)
+    if ::Integer === value
+      n = value
+    elsif ::Float === value
+      if value.nan? || value.infinite? || value < -9223372036854775808.0 || value >= 9223372036854775808.0
+        text = value.nan? ? "NaN" : (value.infinite? ? (value > 0 ? "Inf" : "-Inf") : ("%-.10g" % value))
+        raise ::RangeError, "float #{text} out of range of integer"
+      end
+      n = value.truncate
+    elsif ::NilClass === value
+      raise ::TypeError, "no implicit conversion from nil to integer"
+    else
+      unless __ir_responds_to__(value, :to_int)
+        raise ::TypeError, "no implicit conversion of #{__ir_conversion_result_name__(value)} into Integer"
+      end
+      n = __ir_int_result__(value, value.__send__(:to_int))
+    end
+    unless n.between?(-0x8000000000000000, 0x7fffffffffffffff)
+      raise ::RangeError, "bignum too big to convert into 'long'"
+    end
+    raise ::RangeError, "integer #{n} too big to convert to 'int'" if n > 0x7fffffff
+    raise ::RangeError, "integer #{n} too small to convert to 'int'" if n < -0x80000000
+    n
+  end
+  private :__lineno__, :__lineno__=, :__lineno_int__
 
   # ---- reading ----
 
@@ -327,17 +387,19 @@ ARGF_CLASS = Class.new do
     @__binmode__
   end
 
+  # MRI's argf_encoding opens nothing: before a first file both answer the default external
+  # encoding, the internal one included.
   def external_encoding
-    open_first
     return @__external__ if @__external__
-    return @__current__.external_encoding if @__current__ && !@__current__.closed?
+    return Encoding.default_external if @__current__.nil?
+    return @__current__.external_encoding unless @__current__.closed?
     Encoding.default_external
   end
 
   def internal_encoding
-    open_first
     return @__internal__ if @__internal__
-    return @__current__.internal_encoding if @__current__ && !@__current__.closed?
+    return Encoding.default_external if @__current__.nil?
+    return @__current__.internal_encoding unless @__current__.closed?
     Encoding.default_internal
   end
 
@@ -370,6 +432,15 @@ ARGF_CLASS = Class.new do
         converted = ::String.try_convert(extension)
         raise ::TypeError, "no implicit conversion of #{extension.class} into String" unless converted
         extension = converted
+      end
+      # StringValueCStr: in an encoding whose characters are two or four bytes (UTF-16LE, UTF-32BE...)
+      # a NUL character, which is not any zero byte, is "null char"; in any other a zero byte
+      # is "null byte"
+      if extension.encoding.name.match?(/\AUTF-(16|32)[BL]E\z/)
+        nul = extension.each_char.any? { |c| c.valid_encoding? && c.ord == 0 }
+        raise ::ArgumentError, "string contains null char" if nul
+      elsif extension.b.include?("\0")
+        raise ::ArgumentError, "string contains null byte"
       end
       @__inplace__ = ::String.new(extension)
       register_inplace_exit
@@ -416,6 +487,12 @@ ARGF_CLASS = Class.new do
     self
   end
 
+  # This is ARGF itself: its line number is the runtime's, which $. = sets (__lineno__).
+  def mark_global!
+    @__global__ = true
+    self
+  end
+
   def open_first
     open_next if @__spent__ && !@__ended__ && @__current__.nil?
   end
@@ -438,40 +515,47 @@ ARGF_CLASS = Class.new do
 
   # Opens the next file, or answers false and leaves the last one in place.
   def open_next
-    if @__argv__.empty?
-      if @__started__
-        @__ended__ = true
-        return false
+    # MRI's next_argv goes round again for a file it skips: a loop, not a call per file, so that
+    # thousands of files that cannot be moved aside do not use up the stack
+    while true
+      if @__argv__.empty?
+        if @__started__
+          @__ended__ = true
+          return false
+        end
+        @__started__ = true
+        # MRI's argf_next_argv: standard input cannot be edited in place (rb_warn, at the caller's line)
+        warn("Can't do inplace edit for stdio", uplevel: 0) if @__inplace__
+        set_current($stdin, "-")
+        return true
       end
+
       @__started__ = true
-      # MRI's argf_next_argv: standard input cannot be edited in place (rb_warn, at the caller's line)
-      warn("Can't do inplace edit for stdio", uplevel: 0) if @__inplace__
-      set_current($stdin, "-")
+      name = @__argv__.shift
+      name = name.to_path if name.respond_to?(:to_path)
+      # a path, as MRI's next_argv takes it (FilePathValue): a String or what #to_str makes one,
+      # and a TypeError for anything else - nil included, which String() made ""
+      unless name.is_a?(::String)
+        converted = ::String.try_convert(name)
+        raise ::TypeError, "no implicit conversion of #{name.nil? ? "nil" : name.class} into String" unless converted
+        name = converted
+      end
+
+      if name == "-"
+        if @__inplace__
+          # and a "-" among the files is passed over, not read
+          warn("Can't do inplace edit for stdio; skipping", uplevel: 0)
+          next
+        end
+        set_current($stdin, name)
+      else
+        input = open_input(name)
+        # a file that could not be moved aside is skipped (start_inplace)
+        next unless input
+        set_current(input, name)
+      end
       return true
     end
-
-    @__started__ = true
-    name = @__argv__.shift
-    name = name.to_path if name.respond_to?(:to_path)
-    # a path, as MRI's next_argv takes it (FilePathValue): a String or what #to_str makes one,
-    # and a TypeError for anything else - nil included, which String() made ""
-    unless name.is_a?(::String)
-      converted = ::String.try_convert(name)
-      raise ::TypeError, "no implicit conversion of #{name.nil? ? "nil" : name.class} into String" unless converted
-      name = converted
-    end
-
-    if name == "-"
-      if @__inplace__
-        # and a "-" among the files is passed over, not read
-        warn("Can't do inplace edit for stdio; skipping", uplevel: 0)
-        return open_next
-      end
-      set_current($stdin, name)
-    else
-      set_current(open_input(name), name)
-    end
-    true
   end
 
   def open_input(name)
@@ -504,8 +588,10 @@ ARGF_CLASS = Class.new do
 
   def count_line(line)
     return nil if line.nil?
-    @__lineno__ += 1
-    $. = @__lineno__
+    # MRI's argf_getline: $. is ARGF's line number when ARGF reads; a copy leaves it as the
+    # file's own gets set it.
+    self.__lineno__ = __lineno__ + 1
+    $. = __lineno__ if @__global__
     line
   end
 
@@ -563,11 +649,27 @@ ARGF_CLASS = Class.new do
     if @__inplace__.empty?
       backup = name + ".ARGF-inplace"
     else
-      backup = name + @__inplace__
+      # MRI's next_argv appends the suffix converted to the name's encoding
+      # (rb_str_cat_conv_enc_opts), and its bytes when it cannot be
+      begin
+        backup = name + @__inplace__.encode(name.encoding)
+      rescue ::EncodingError
+        backup = name.dup.force_encoding(::Encoding::BINARY) << @__inplace__.b
+      end
     end
 
-    File.delete(backup) if File.exist?(backup)
-    File.rename(name, backup)
+    # MRI's next_argv opens the file before it moves it aside: one that cannot be opened is
+    # that Errno (rb_sysopen's), not a file skipped
+    File.open(name, "rb") { }
+    begin
+      File.delete(backup) if File.exist?(backup)
+      File.rename(name, backup)
+    rescue ::SystemCallError => e
+      # MRI warns and goes on to the next file
+      reason = e.message[/\A(.*?)(?: @ \S+)? - /m, 1] || e.message
+      warn("Can't rename #{name} to #{backup}: #{reason}, skipping file", uplevel: 0)
+      return nil
+    end
     @__backup_name__ = @__inplace__.empty? ? backup : nil
 
     input = File.open(backup, @__binmode__ ? "rb" : "r")
@@ -626,6 +728,7 @@ end
 inplace = $-i
 Object.send(:remove_const, :ARGF) if Object.const_defined?(:ARGF, false)
 ARGF = ARGF_CLASS.new
+ARGF.send(:mark_global!)
 ARGF.send(:replace_argv!, ARGV)
 ARGF.send(:register_inplace_exit)
 ARGF.inplace_mode = inplace if inplace

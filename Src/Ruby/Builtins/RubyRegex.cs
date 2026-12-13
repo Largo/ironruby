@@ -217,7 +217,18 @@ namespace IronRuby.Builtins {
             RubyEncoding encoding = RubyEncoding.GetRegexEncoding(options);
             regex._pattern = (encoding != null) ? MutableString.CreateBinary(fragment.ToByteArray(), encoding) : fragment;
             if (regex._pattern.Encoding != RubyEncoding.Binary && regex._pattern.ContainsInvalidCharacters()) {
-                throw new RegexpError("invalid multibyte character: " + regex.Inspect().ToString());
+                // the bytes that are not characters written as \xHH, as rb_reg_desc writes them
+                throw new RegexpError("invalid multibyte character: " + regex.Inspect(regex._pattern.Encoding).ToString());
+            }
+            // MRI's reg_fragment_check runs rb_reg_preprocess on each piece of literal text: /\u#{s}/ and /#{"\\"}y/ are
+            // a "too short escape sequence" when they are compiled
+            if (regex._pattern.Encoding.IsAsciiIdentity) {
+                bool pinned;
+                string error = Preprocess(regex._pattern.ToByteArray(), regex._pattern.Encoding, (options & RubyRegexOptions.Extended) != 0,
+                    out pinned);
+                if (error != null) {
+                    throw new RegexpError(error + ": " + regex.PreprocessErrorSource());
+                }
             }
             regex.RequireSingleEncoding();
             regex.GetClrPatternSource();
@@ -650,10 +661,105 @@ namespace IronRuby.Builtins {
         private string/*!*/ GetClrPatternSource() {
             string source = _pattern.ConvertToString();
             RubyEncoding encoding = _pattern.Encoding;
-            if (encoding == RubyEncoding.Binary || encoding == RubyEncoding.Ascii || !encoding.IsAsciiIdentity || source.IndexOf('\\') < 0) {
+            if (!encoding.IsAsciiIdentity) {
+                return encoding.MinBytesPerChar > 1 ? DecodeCodePointEscapes(source) : source;
+            }
+            if (source.IndexOf("(?#", StringComparison.Ordinal) >= 0) {
+                source = StripGroupComments(source);
+            }
+            if (encoding == RubyEncoding.Binary || encoding == RubyEncoding.Ascii || source.IndexOf('\\') < 0) {
                 return source;
             }
             return DecodeByteEscapes(source, encoding);
+        }
+
+        /// <summary>
+        /// MRI's unescape_nonascii writes a (?#...) comment as (?#) before Onigmo sees the pattern, and it tells a
+        /// comment from the same characters in a class by counting '[' and ']' alone: a ']' right after the '[' that
+        /// opens a class ends it there, so in (?:[](?#\x{7FFFFFFF})]) the comment is one, never read as part of the class.
+        /// In extended mode a # comment runs to the end of the line first, a "(?#" in it included, as
+        /// unescape_nonascii's '#' case consumes it (SkipNonEscape tracks /x and (?x) the same way).
+        /// An unterminated (?# is left as it is.
+        /// </summary>
+        private string/*!*/ StripGroupComments(string/*!*/ source) {
+            StringBuilder result = null;
+            int copied = 0;
+            bool extended = (_options & RubyRegexOptions.Extended) != 0;
+            var groups = new Stack<bool>();
+            int classDepth = 0;
+            int i = 0;
+            while (i < source.Length) {
+                char c = source[i];
+                if (c == '\\') {
+                    i += 2;
+                    continue;
+                }
+                if (c == '(' && classDepth == 0 && i + 2 < source.Length && source[i + 1] == '?' && source[i + 2] == '#') {
+                    int j = i + 3;
+                    while (j < source.Length && source[j] != ')') {
+                        j += source[j] == '\\' ? 2 : 1;
+                    }
+                    if (j < source.Length) {
+                        result ??= new StringBuilder(source.Length);
+                        result.Append(source, copied, i - copied).Append("(?#)");
+                        i = copied = j + 1;
+                        continue;
+                    }
+                }
+                i = SkipNonEscape(source, i, ref extended, groups, ref classDepth);
+            }
+            if (result == null) {
+                return source;
+            }
+            return result.Append(source, copied, source.Length - copied).ToString();
+        }
+
+        /// <summary>
+        /// MRI does not preprocess a UTF-16 or UTF-32 pattern, and Onigmo reads \x{H...} in it as the code point
+        /// (ONIG_SYN_OP_ESC_X_BRACE_HEX8), in a class too: Regexp.new("\\x{1F600}".encode("UTF-16LE")) matches the emoji.
+        /// A surrogate or a value past U+10FFFF is no character, "invalid code point value". The escape is passed on as
+        /// \u{H...}, which means the same thing. Comments are left alone, as in DecodeByteEscapes: a (?#...) group,
+        /// which ends at the first ) not escaped, and in extended mode a # up to the end of the line.
+        /// </summary>
+        private string/*!*/ DecodeCodePointEscapes(string/*!*/ source) {
+            if (source.IndexOf("\\x{", StringComparison.Ordinal) < 0) {
+                return source;
+            }
+            StringBuilder result = null;
+            int copied = 0;
+            int classDepth = 0;
+            bool extended = (_options & RubyRegexOptions.Extended) != 0;
+            var groups = new Stack<bool>();
+            int i = 0;
+            while (i < source.Length) {
+                char c = source[i];
+                if (c != '\\') {
+                    i = SkipNonEscape(source, i, ref extended, groups, ref classDepth);
+                    continue;
+                }
+                if (i + 2 < source.Length && source[i + 1] == 'x' && source[i + 2] == '{') {
+                    int j = i + 3;
+                    long value = 0;
+                    while (j < source.Length && j - (i + 3) < 9 && Tokenizer.ToDigit(source[j]) < 16) {
+                        value = value * 16 + Tokenizer.ToDigit(source[j]);
+                        j++;
+                    }
+                    if (j > i + 3 && j < source.Length && source[j] == '}') {
+                        if (value > 0x10ffff || value >= 0xd800 && value <= 0xdfff) {
+                            throw new RegexpError("invalid code point value: /" + source + "/");
+                        }
+                        result ??= new StringBuilder(source.Length);
+                        result.Append(source, copied, i - copied).Append("\\u{").Append(source, i + 3, j - (i + 3)).Append('}');
+                        i = copied = j + 1;
+                        continue;
+                    }
+                }
+                i += 2;
+            }
+            if (result == null) {
+                return source;
+            }
+            return result.Append(source, copied, source.Length - copied).ToString();
         }
 
         /// <remarks>
@@ -2240,14 +2346,30 @@ namespace IronRuby.Builtins {
             return scope.GetInnerMostClosureScope().CurrentMatch = (str != null) ? regex.Match(str) : null;
         }
 
+        // The encoding a /n regexp was last matched against with the warning, as MRI's rb_reg_prepare_re keeps the
+        // encoding it last compiled the pattern for; null once it has matched a string in its own (binary) terms.
+        private RubyEncoding _binaryMatchEncoding;
+
         /// <summary>
         /// MRI's rb_reg_prepare_enc: a /n regexp that has not pinned an encoding still matches a
         /// non-ASCII string of another encoding, byte by byte, and warns that it does - once it has
-        /// refused a broken string, which it does first.
+        /// refused a broken string, which it does first. MRI compiles the pattern again for each
+        /// encoding it meets and warns only then: the next match against a string of the same
+        /// encoding is quiet, one of another encoding warns again, and so does the first one after
+        /// an ASCII-only or binary string, which takes the pattern back to binary.
         /// </summary>
         public void WarnHistoricalBinaryMatch(RubyContext/*!*/ context, MutableString/*!*/ str) {
-            if ((_options & RubyRegexOptions.EncodingMask) == RubyRegexOptions.FIXED && !IsFixedEncoding &&
-                str.Encoding != RubyEncoding.Binary && str.Encoding.IsAsciiIdentity && !str.IsAscii() && !str.ContainsInvalidCharacters()) {
+            if ((_options & RubyRegexOptions.EncodingMask) != RubyRegexOptions.FIXED || IsFixedEncoding || !str.Encoding.IsAsciiIdentity) {
+                return;
+            }
+            if (str.Encoding == RubyEncoding.Binary || str.IsAscii()) {
+                _binaryMatchEncoding = null;
+                return;
+            }
+            if (str.ContainsInvalidCharacters()) {
+                return;
+            }
+            if (System.Threading.Interlocked.Exchange(ref _binaryMatchEncoding, str.Encoding) != str.Encoding) {
                 context.ReportWarning(String.Format("historical binary regexp match /.../n against {0} string", str.Encoding.Name));
             }
         }
@@ -2265,6 +2387,12 @@ namespace IronRuby.Builtins {
         /// US-ASCII, and a UTF-16 regexp's is UTF-16 from its "(?-mix:" on.
         /// </summary>
         public MutableString/*!*/ ToMutableString() {
+            // A UTF-16 or UTF-32 regexp's text is all in its encoding, "(?-mix:" included, as
+            // rb_reg_str_with_term writes it with rb_str_buf_cat_ascii.
+            RubyEncoding encoding = Encoding;
+            if (!encoding.IsAsciiIdentity && encoding.MinBytesPerChar > 1) {
+                return AppendTo(MutableString.CreateMutable(encoding));
+            }
             return InRegexEncoding(AppendTo(MutableString.CreateMutable(RubyEncoding.Binary)));
         }
 
@@ -2706,8 +2834,18 @@ namespace IronRuby.Builtins {
             if (encoding.IsAsciiIdentity) {
                 // /n reads the source as BINARY
                 bool pinned;
-                error = Preprocess(pattern.ToByteArray(), (options & RubyRegexOptions.EncodingMask) == RubyRegexOptions.FIXED ?
-                    RubyEncoding.Binary : encoding, (options & RubyRegexOptions.Extended) != 0, out pinned);
+                int nonAsciiEscape;
+                RubyEncoding fixedEncoding;
+                bool binary = (options & RubyRegexOptions.EncodingMask) == RubyRegexOptions.FIXED;
+                error = Preprocess(pattern.ToByteArray(), binary ? RubyEncoding.Binary : encoding, (options & RubyRegexOptions.Extended) != 0,
+                    out pinned, out nonAsciiEscape, out fixedEncoding);
+                // rb_reg_initialize: what the pattern fixes has to be what NOENCODING or FIXEDENCODING asks for -
+                // Regexp.new("\\u3042", Regexp::NOENCODING) is not BINARY
+                if (error == null && fixedEncoding != null &&
+                    (binary && fixedEncoding != RubyEncoding.Binary ||
+                     (options & RubyRegexOptions.FixedEncoding) != 0 && fixedEncoding != encoding)) {
+                    error = "incompatible character encoding";
+                }
             } else if (pattern.ContainsInvalidCharacters()) {
                 error = "invalid multibyte character";
             }
