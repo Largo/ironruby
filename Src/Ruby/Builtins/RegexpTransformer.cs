@@ -2107,9 +2107,9 @@ namespace IronRuby.Builtins {
                     // selectors, ZWJ, emoji modifiers and tags (GB9, GB9a), where an extended
                     // pictographic one joins the next by ZWJ (GB11). Atomic, like Onigmo's.
                     _sb.Append(
-                        "(?>\\r\\n|[\\x00-\\x1F\\x7F-\\x9F\\u2028\\u2029]|\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF]|" +
-                        "(?:[\\u0600-\\u0605\\u06DD\\u070F\\u0890\\u0891\\u08E2\\u0D4E]+(?![\\x00-\\x1F\\x7F-\\x9F\\u2028\\u2029]))?" +
-                        "(?:" + GraphemeExtendedPictographic + "(?:" + GraphemeExtend + "|\\u200D" + GraphemeExtendedPictographic + ")*" +
+                        "(?>\\r\\n|" + GraphemeControl + "|\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF]|" +
+                        "(?:[\\u0600-\\u0605\\u06DD\\u070F\\u0890\\u0891\\u08E2\\u0D4E]+(?!" + GraphemeControl + "))?" +
+                        "(?:" + GraphemeExtendedPictographic + "(?:" + GraphemeExtend + "|\\u200D(?:" + GraphemeExtendedPictographic + ")?)*" +
                         "|(?:[\\uD800-\\uDBFF][\\uDC00-\\uDFFF]|[^\\uD800-\\uDFFF])(?:" + GraphemeExtend + "|\\u200D)*)" +
                         // an undecodable byte is a cluster of its own to Onigmo (TransformForEscapedBytes)
                         (_state.EscapedBytes ? "|[\\uDC00-\\uDCFF])" : ")")
@@ -3746,6 +3746,13 @@ namespace IronRuby.Builtins {
                     return CharacterSet.MakeCharacter(c, ((char)c).ToString());
             }
         }
+
+        // Grapheme_Cluster_Break Control, which takes no extending marks (GB4, GB5): the C0 and C1 controls, the line and
+        // paragraph separators, and the format characters that neither extend nor prepend (U+00AD, U+200B, U+FEFF, the
+        // bidi controls...) - "\u00AD\u0301" is two clusters to Onigmo - and the tags U+E0000..U+E001F.
+        private const string GraphemeControl =
+            "(?:[\\x00-\\x1F\\x7F-\\x9F\\u00AD\\u061C\\u180E\\u200B\\u200E\\u200F\\u2028-\\u202E\\u2060-\\u206F\\uFEFF\\uFFF0-\\uFFFB]" +
+            "|\\uDB40[\\uDC00-\\uDC1F])";
 
         // What extends a grapheme cluster for \X but ZWJ (Grapheme_Cluster_Break Extend and SpacingMark):
         // the marks, ZWNJ, the variation selectors, the emoji modifiers and the tags.
