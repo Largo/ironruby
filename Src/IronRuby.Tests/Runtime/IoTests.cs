@@ -2085,6 +2085,7 @@ puts log.lines.map { |l| l.sub(/\A.*?warning: /, """") }
         /// <summary>
         /// STDIN reopened onto a descriptor opened "r+" can be written to, as dup2(2) makes it in MRI; it kept the console
         /// stream that only reads and raised Errno::EBADF (CRuby's TestIO_M17N#test_stdin_external_encoding_with_reopen).
+        /// Reopened again onto another file it reads that file from its start, not from where the first one's stream was.
         /// Expected output is CRuby 4.0's.
         /// </summary>
         public void IO_ReopenStdinReadWrite1() {
@@ -2100,12 +2101,18 @@ f = File.open(path, ""w+"")
 STDIN.reopen(IO.new(f.fileno, ""r+"", autoclose: false))
 STDIN.write ""あ""
 STDIN.flush
+File.write(path + ""b"", ""hello"")
+g = File.open(path + ""b"")
+STDIN.reopen(g)
+p STDIN.read
 STDIN.reopen(saved)
+g.close
 f.rewind
 p f.read.b
 f.close
-File.delete(path)
+File.delete(path, path + ""b"")
 ", @"
+""hello""
 ""\xE3\x81\x82""
 ");
         }

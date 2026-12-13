@@ -1008,6 +1008,12 @@ namespace IronRuby.Builtins {
             // file - afterwards it would undo the offset the two are meant to share.
             var replaced = (target > 2) ? io.GetStream().BaseStream as System.IO.FileStream : null;
             var replacedHandle = (replaced != null) ? replaced.SafeFileHandle : null;
+            // So does STDIN's stream of descriptor 0 that an earlier reopen gave it (below); a stream
+            // of another descriptor (STDIN.reopen(path) opens one) is not that.
+            var stdinStream = (target == 0) ? io.GetStream().BaseStream as System.IO.FileStream : null;
+            if (stdinStream != null && stdinStream.SafeFileHandle.DangerousGetHandle() != IntPtr.Zero) {
+                stdinStream = null;
+            }
 
             if (target != from && sys_dup2(from, target) < 0) {
                 return false;
@@ -1029,9 +1035,11 @@ namespace IronRuby.Builtins {
                 // STDIN keeps the console stream it started with, which only reads: reopened onto a
                 // descriptor opened "r+" it can be written to in MRI (test_io_m17n's
                 // test_stdin_external_encoding_with_reopen), so it gets a stream of the descriptor's
-                // own then. The descriptor stays the process's.
+                // own then. The descriptor stays the process's. Once it has one, every later reopen
+                // gives it a new one: that stream reads and writes at the position it keeps, which
+                // was the file's it was made for, not the one the descriptor names now.
                 IOMode mode;
-                if (TryGetDescriptorMode(target, out mode) && (mode & IOMode.ReadWriteMask) != IOMode.ReadOnly &&
+                if (stdinStream != null || TryGetDescriptorMode(target, out mode) && (mode & IOMode.ReadWriteMask) != IOMode.ReadOnly &&
                     !io.GetStream().BaseStream.CanWrite) {
                     rebuilt = TryAdoptDescriptor(target, false);
                 }
