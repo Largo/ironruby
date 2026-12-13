@@ -1226,6 +1226,7 @@ namespace IronRuby.Tests {
                 Process_SpawnRedirectChecks1,
                 Process_SpawnChildChainChdir1,
                 Process_SpawnUidGid1,
+                Process_SpawnUidGidWindows1,
                 IO_ReopenStandardInput1,
                 Process_SpawnStandardBlocking1,
                 Process_SetProcTitleNullByte1,

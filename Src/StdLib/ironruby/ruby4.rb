@@ -9432,6 +9432,12 @@ module Process
         if first.nil?
           actions.concat(__spawn_redirect__(fd, value, deferred))
           first = fd
+        elsif value.is_a?(Array) && value.size == 2 && value[0] == :child
+          # MRI gives every descriptor of [:out, :err] => [:child, 3] the [:child, 3] of its
+          # own (check_exec_fds). A copy of the first would run before the first's dup2 of 3,
+          # which is ordered after the other redirections, and stderr would get the stdout
+          # the child started with.
+          __spawn_redirect__(fd, value, deferred)
         else
           # [:out, :err] => "file" opens the file once and points both descriptors at
           # it; opening it twice would give them separate offsets, so whichever wrote
@@ -9455,7 +9461,8 @@ module Process
         depth = 0
         while !direct[last] && child.key?(last)
           last = child[last]
-          raise ArgumentError, "cyclic child fd redirection from #{old}" if (depth += 1) > deferred.size
+          depth = depth.succ
+          raise ArgumentError, "cyclic child fd redirection from #{old}" if depth > deferred.size
         end
         raise ArgumentError, "child fd #{old} is not redirected" unless direct[last]
         action[2] = last
@@ -9638,7 +9645,15 @@ module Process
       end
     end
 
-    __spawn_check_ids__(options) unless SPAWN_WINDOWS
+    # MRI on Windows is built without setuid and setgid, and refuses the options whatever
+    # they name (rb_execarg_addopt): starting the child as this process would ignore them.
+    if SPAWN_WINDOWS
+      [:uid, :gid].each do |key|
+        raise NotImplementedError, "#{key} option is unimplemented on this machine" if options.key?(key)
+      end
+    else
+      __spawn_check_ids__(options)
+    end
 
     actions = __spawn_actions__(options)
     begin
@@ -9774,7 +9789,9 @@ module Process
     file, argv, envp, actions, _pgroup, options = __spawn_setup__(args)
     # The actions run in this process, so a directory that is not there is refused first.
     chdir = actions.find { |action| action[0] == SPAWN_CHDIR }
-    raise Errno::ENOENT, chdir[1] if chdir && !File.directory?(chdir[1])
+    if chdir && !File.directory?(chdir[1])
+      raise (File.exist?(chdir[1]) ? Errno::ENOTDIR : Errno::ENOENT), chdir[1]
+    end
     File.umask(options[:umask].to_int) if options[:umask]
     __check__(__exec__(file, argv, envp, actions), file)
   end

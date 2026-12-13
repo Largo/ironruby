@@ -2398,6 +2398,23 @@ Dir.mktmpdir do |d|
     p e.message.end_with?(""/notexist"")
   end
 end
+Dir.mktmpdir do |d|
+  log = File.join(d, ""log"")
+  Process.wait spawn(""sh"", ""-c"", ""printf o; printf e >&2"", [:out, :err] => [:child, 3], 3 => [log, ""w""])
+  p File.read(log)
+  [{[:out, :err] => [:child, 2]}, {[:out, :err] => [:child, 1]}].each do |opts|
+    begin
+      spawn(""true"", opts)
+    rescue ArgumentError => e
+      p e.message
+    end
+  end
+  begin
+    exec(""true"", chdir: log)
+  rescue SystemCallError => e
+    p e.class
+  end
+end
 class Array; def to_hash; raise ""Array#to_hash""; end; end
 class String; def to_hash; raise ""String#to_hash""; end; end
 p system([""true"", ""true""], ""-e"", """")
@@ -2410,6 +2427,10 @@ p((IO.popen([o, ""echo $IR_SPAWN_TEST""], &:read) rescue $!.class))
 true
 true
 true
+""oe""
+""cyclic child fd redirection from 2""
+""cyclic child fd redirection from 1""
+Errno::ENOTDIR
 true
 ""x\n""
 Errno::ENOENT
@@ -2441,6 +2462,29 @@ end
 true
 ""can't find user for no-such-user-here""
 ""no implicit conversion of Object into Integer""
+");
+        }
+
+        /// <summary>
+        /// CRuby on Windows is built without setuid and setgid, and refuses :uid and :gid whatever
+        /// they name (rb_execarg_addopt), rather than start the child as this process.
+        /// </summary>
+        public void Process_SpawnUidGidWindows1() {
+            if (Environment.OSVersion.Platform != PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+[{uid: 0}, {gid: Process.gid}].each do |opts|
+  begin
+    system(""cmd"", ""/c"", ""exit"", opts)
+  rescue NotImplementedError => e
+    p e.message
+  end
+end
+", @"
+""uid option is unimplemented on this machine""
+""gid option is unimplemented on this machine""
 ");
         }
 
