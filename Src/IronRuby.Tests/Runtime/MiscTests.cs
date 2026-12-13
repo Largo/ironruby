@@ -13009,6 +13009,94 @@ nil
         }
 
         /// <summary>
+        /// ARGF#lineno= converts its value as MRI's argf_set_lineno does (NUM2INT) before it is stored, on a copy as on ARGF:
+        /// a Float is truncated, #to_int is called, and a String or nil is a TypeError that leaves the line number alone.
+        /// </summary>
+        public void Argf_LinenoConversion1() {
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |d|
+  f = File.join(d, ""t"")
+  File.write(f, ""a\nb\n"")
+  a = ARGF.class.new(f)
+  begin
+    a.lineno = ""bad""
+  rescue TypeError => e
+    p e.message
+  end
+  p a.lineno
+  p(a.lineno = 2.7)
+  p a.lineno
+  a.gets
+  p [a.lineno, $.]
+  o = Object.new
+  def o.to_int = 5
+  a.lineno = o
+  p a.lineno
+  ARGF.lineno = 3.9
+  p [ARGF.lineno, $.]
+  begin
+    ARGF.lineno = nil
+  rescue TypeError => e
+    p e.message
+  end
+  p [ARGF.lineno, $.]
+end
+", @"
+""no implicit conversion of String into Integer""
+0
+2.7
+2
+[3, 1]
+5
+[3, 3]
+""no implicit conversion from nil to integer""
+[3, 3]
+");
+        }
+
+        /// <summary>
+        /// Files that cannot be moved aside for in-place editing are skipped one after another without a frame each, as
+        /// MRI's next_argv loops: ten thousand of them do not exhaust the stack.
+        /// </summary>
+        public void Argf_InplaceSkipMany1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |d|
+  long = File.join(d, ""a"" * 250)
+  File.write(long, ""x\n"")
+  ok = File.join(d, ""ok"")
+  File.write(ok, ""1\n2\n"")
+  a = ARGF.class.new(*([long] * 10000), ok)
+  a.inplace_mode = "".bak.bak""
+  log = []
+  def log.write(*s) = (self << s.join; 0)
+  $stderr = log
+  lines = []
+  out = $stdout
+  while (l = a.gets)
+    lines << l
+    $stdout = out
+  end
+  $stderr = STDERR
+  p lines, log.size, log[0][/Can't rename .*?: (.*)/, 1]
+  p File.read(ok), File.exist?(ok + "".bak.bak"")
+end
+", @"
+[""1\n"", ""2\n""]
+10000
+""File name too long, skipping file""
+""""
+true
+");
+        }
+
+        /// <summary>
         /// ARGF#read with nothing left in any file answers the buffer it was given, emptied, and nil without one, as MRI's
         /// argf_read returns its str (CRuby's TestArgf#test_read3).
         /// </summary>

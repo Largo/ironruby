@@ -1830,6 +1830,10 @@ Errno::EPIPE
         /// O_NOFOLLOW refuses a symbolic link with ELOOP, as open(2) does (CRuby's TestIO#test_nofollow).
         /// </summary>
         public void File_OpenNoFollow1() {
+            // File::NOFOLLOW is not defined on Windows (as in CRuby, which has no O_NOFOLLOW there)
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
             TestOutput(@"
 require 'ruby4'
 require 'tmpdir'
@@ -1848,6 +1852,46 @@ end
 ", @"
 ""x""
 ""Too many levels of symbolic links @ rb_sysopen - l""
+");
+        }
+
+        /// <summary>
+        /// O_NOFOLLOW is for the open it is given to: a File opened or reopened with it and then reopened by path alone
+        /// follows a symbolic link, as MRI's rb_io_reopen does (its fmode keeps no such flag).
+        /// </summary>
+        public void File_ReopenNoFollow1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |d|
+  Dir.chdir(d) do
+    File.write(""f"", ""x\n"")
+    File.write(""g"", ""y\n"")
+    File.symlink(""g"", ""l"")
+    io = File.open(""f"")
+    io.reopen(""f"", File::RDONLY | File::NOFOLLOW)
+    io.reopen(""l"")
+    p io.read
+    io.close
+    c = File.open(""f"")
+    c.close
+    c.reopen(""f"", File::RDONLY | File::NOFOLLOW)
+    c.reopen(""l"")
+    p c.read
+    c.close
+    File.open(""f"", File::RDONLY | File::NOFOLLOW) do |f|
+      f.reopen(""l"")
+      p f.read
+    end
+  end
+end
+", @"
+""y\n""
+""y\n""
+""y\n""
 ");
         }
 

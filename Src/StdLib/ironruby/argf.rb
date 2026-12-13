@@ -144,10 +144,12 @@ ARGF_CLASS = Class.new do
     __lineno__
   end
 
-  # MRI's argf_set_lineno sets this ARGF's last_lineno, which is $. only for ARGF itself.
+  # MRI's argf_set_lineno sets this ARGF's last_lineno, which is $. only for ARGF itself. The
+  # value is NUM2INT'd first, for a copy as for ARGF (`lineno = 2.7` is 2, a String a TypeError).
   def lineno=(value)
-    self.__lineno__ = value
-    $. = value if @__global__
+    n = __lineno_int__(value)
+    self.__lineno__ = n
+    $. = n if @__global__
     value
   end
 
@@ -164,7 +166,33 @@ ARGF_CLASS = Class.new do
       @__lineno__ = value
     end
   end
-  private :__lineno__, :__lineno__=
+  # MRI's NUM2INT: an Integer within an int's range, a Float truncated, nil a TypeError of its
+  # own, anything else what an implicit #to_int answers.
+  def __lineno_int__(value)
+    if ::Integer === value
+      n = value
+    elsif ::Float === value
+      if value.nan? || value.infinite? || value < -9223372036854775808.0 || value >= 9223372036854775808.0
+        text = value.nan? ? "NaN" : (value.infinite? ? (value > 0 ? "Inf" : "-Inf") : ("%-.10g" % value))
+        raise ::RangeError, "float #{text} out of range of integer"
+      end
+      n = value.truncate
+    elsif value.nil?
+      raise ::TypeError, "no implicit conversion from nil to integer"
+    else
+      unless __ir_responds_to__(value, :to_int)
+        raise ::TypeError, "no implicit conversion of #{__ir_conversion_result_name__(value)} into Integer"
+      end
+      n = __ir_int_result__(value, value.__send__(:to_int))
+    end
+    unless n.between?(-0x8000000000000000, 0x7fffffffffffffff)
+      raise ::RangeError, "bignum too big to convert into 'long'"
+    end
+    raise ::RangeError, "integer #{n} too big to convert to 'int'" if n > 0x7fffffff
+    raise ::RangeError, "integer #{n} too small to convert to 'int'" if n < -0x80000000
+    n
+  end
+  private :__lineno__, :__lineno__=, :__lineno_int__
 
   # ---- reading ----
 
@@ -487,43 +515,47 @@ ARGF_CLASS = Class.new do
 
   # Opens the next file, or answers false and leaves the last one in place.
   def open_next
-    if @__argv__.empty?
-      if @__started__
-        @__ended__ = true
-        return false
+    # MRI's next_argv goes round again for a file it skips: a loop, not a call per file, so that
+    # thousands of files that cannot be moved aside do not use up the stack
+    while true
+      if @__argv__.empty?
+        if @__started__
+          @__ended__ = true
+          return false
+        end
+        @__started__ = true
+        # MRI's argf_next_argv: standard input cannot be edited in place (rb_warn, at the caller's line)
+        warn("Can't do inplace edit for stdio", uplevel: 0) if @__inplace__
+        set_current($stdin, "-")
+        return true
       end
+
       @__started__ = true
-      # MRI's argf_next_argv: standard input cannot be edited in place (rb_warn, at the caller's line)
-      warn("Can't do inplace edit for stdio", uplevel: 0) if @__inplace__
-      set_current($stdin, "-")
+      name = @__argv__.shift
+      name = name.to_path if name.respond_to?(:to_path)
+      # a path, as MRI's next_argv takes it (FilePathValue): a String or what #to_str makes one,
+      # and a TypeError for anything else - nil included, which String() made ""
+      unless name.is_a?(::String)
+        converted = ::String.try_convert(name)
+        raise ::TypeError, "no implicit conversion of #{name.nil? ? "nil" : name.class} into String" unless converted
+        name = converted
+      end
+
+      if name == "-"
+        if @__inplace__
+          # and a "-" among the files is passed over, not read
+          warn("Can't do inplace edit for stdio; skipping", uplevel: 0)
+          next
+        end
+        set_current($stdin, name)
+      else
+        input = open_input(name)
+        # a file that could not be moved aside is skipped (start_inplace)
+        next unless input
+        set_current(input, name)
+      end
       return true
     end
-
-    @__started__ = true
-    name = @__argv__.shift
-    name = name.to_path if name.respond_to?(:to_path)
-    # a path, as MRI's next_argv takes it (FilePathValue): a String or what #to_str makes one,
-    # and a TypeError for anything else - nil included, which String() made ""
-    unless name.is_a?(::String)
-      converted = ::String.try_convert(name)
-      raise ::TypeError, "no implicit conversion of #{name.nil? ? "nil" : name.class} into String" unless converted
-      name = converted
-    end
-
-    if name == "-"
-      if @__inplace__
-        # and a "-" among the files is passed over, not read
-        warn("Can't do inplace edit for stdio; skipping", uplevel: 0)
-        return open_next
-      end
-      set_current($stdin, name)
-    else
-      input = open_input(name)
-      # a file that could not be moved aside is skipped (start_inplace)
-      return open_next unless input
-      set_current(input, name)
-    end
-    true
   end
 
   def open_input(name)
