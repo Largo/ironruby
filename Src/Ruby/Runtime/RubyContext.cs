@@ -4893,6 +4893,15 @@ namespace IronRuby.Runtime {
         private static readonly Encoding StrictUTF8 = new UTF8Encoding(false, true);
 
         /// <summary>
+        /// A path, or text that holds one (a backtrace frame), in the given encoding as the path layer hands out a name
+        /// (EncodePath), without its check: under -EASCII-8BIT a frame of "\u3042.rb" is its UTF-8 bytes in a BINARY
+        /// string, where converting it had no character for U+3042 and the backtrace, __dir__ and require_relative raised.
+        /// </summary>
+        internal static MutableString/*!*/ CreatePathString(string/*!*/ path, RubyEncoding/*!*/ encoding) {
+            return TryEncodeRawAsciiPath(path, encoding) ?? TryEncodeRawPath(path, encoding, true) ?? MutableString.Create(path, encoding);
+        }
+
+        /// <summary>
         /// Under the C locale the filesystem encoding is US-ASCII, which has no character for a
         /// non-ASCII file name. MRI hands such a name over as its bytes - the file system's, UTF-8 -
         /// in a BINARY string (Dir.children: "\xE3\x81\x93.txt"), which DecodePath reads back as

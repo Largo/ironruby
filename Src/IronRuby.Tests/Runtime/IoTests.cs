@@ -2150,5 +2150,42 @@ true
 true
 ");
         }
+
+        /// <summary>
+        /// A backtrace frame names its file as the path layer hands the name out (RubyContext.EncodePath): under a BINARY
+        /// default external encoding a file named "\u3042.rb" is its UTF-8 bytes, where converting the name to BINARY had no
+        /// character for U+3042 and caller, __dir__ and the backtrace of an error raised there failed. Expected output is
+        /// CRuby 4.0's.
+        /// </summary>
+        public void Dir_RawFileNameFrames1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |dir|
+  $dir = File.realpath(dir)
+  File.write(File.join($dir, ""\u3042.rb""), <<~'RUBY')
+    $r = [caller(0, 1)[0].b.include?(""\u3042.rb"".b), __dir__ == $dir, (raise 'x' rescue $!.backtrace[0].b.include?(""\u3042.rb"".b))]
+  RUBY
+  verbose, $VERBOSE = $VERBOSE, nil
+  saved = Encoding.default_external
+  begin
+    %w[ASCII-8BIT ISO-8859-1].each do |e|
+      Encoding.default_external = e
+      load File.join($dir, ""\u3042.rb"")
+      p $r
+    end
+  ensure
+    Encoding.default_external = saved
+    $VERBOSE = verbose
+  end
+end
+", @"
+[true, true, true]
+[true, true, true]
+");
+        }
     }
 }

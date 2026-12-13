@@ -551,7 +551,7 @@ namespace IronRuby.Runtime {
         // a US-ASCII string of those characters was invalid, and require_relative, caller_locations(0)[0].path and the
         // error report raised "invalid byte sequence in US-ASCII".
         private MutableString/*!*/ CreateFrame(string/*!*/ frame) {
-            return RubyContext.TryEncodeRawAsciiPath(frame, _encoding) ?? MutableString.Create(frame, _encoding);
+            return RubyContext.CreatePathString(frame, _encoding);
         }
 
         // The path in the path encoding and a label that is not ASCII in UTF-8, as MRI joins them: a method named in UTF-8
