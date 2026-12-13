@@ -320,6 +320,7 @@ namespace IronRuby.Tests {
                 Regex_LinearTime1,
                 Regex_GraphemeCluster2,
                 Regex_LinearTime2,
+                Regex_GraphemeCluster3,
                 
                 Scenario_RubyScopeParsing,
                 Scenario_RubyScopes1,

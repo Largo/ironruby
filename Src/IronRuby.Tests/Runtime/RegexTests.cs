@@ -2713,6 +2713,29 @@ false
 #<ArgumentError: unknown regexp option: q>
 ");
         }
+
+        /// <summary>
+        /// \X: prepended concatenation marks go with a regional indicator pair after them (GB9b, GB12), a flag takes
+        /// extending marks, and an extended pictographic character joins the next one through one ZWJ (GB11), so that a
+        /// second ZWJ ends the cluster. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_GraphemeCluster3() {
+            TestOutput(@"
+[[0x600, 0x1F1FA, 0x1F1F8], [0x600, 0x1F1FA, 0x1F1F8, 0x1F1FA], [0x1F1FA, 0x1F1F8, 0x301], [0x1F600, 0x200D, 0x200D, 0x1F600],
+ [0x1F600, 0x200D, 0x200D], [0x1F600, 0x301, 0x200D, 0x1F600, 0x200D, 0x1F600], [0x600, 0x1F600, 0x200D, 0x1F600], [0x600, 0x1F1FA]].each do |cps|
+  p cps.pack(""U*"").scan(/\X/).map { |c| c.codepoints.map { |q| q.to_s(16) }.join("" "") }
+end
+", @"
+[""600 1f1fa 1f1f8""]
+[""600 1f1fa 1f1f8"", ""1f1fa""]
+[""1f1fa 1f1f8 301""]
+[""1f600 200d 200d"", ""1f600""]
+[""1f600 200d 200d""]
+[""1f600 301 200d 1f600 200d 1f600""]
+[""600 1f600 200d 1f600""]
+[""600 1f1fa""]
+");
+        }
     }
 }
 

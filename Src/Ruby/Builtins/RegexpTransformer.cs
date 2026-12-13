@@ -2102,15 +2102,17 @@ namespace IronRuby.Builtins {
                 case 'X':
                     // An extended grapheme cluster, which .NET has no escape for. This covers what
                     // text commonly holds (UAX #29 without the Hangul rules): CRLF, a control character
-                    // alone (GB4, GB5), a regional indicator pair (a flag), and prepended concatenation
-                    // marks (GB9b) before a code point followed by combining marks, variation
-                    // selectors, ZWJ, emoji modifiers and tags (GB9, GB9a), where an extended
-                    // pictographic one joins the next by ZWJ (GB11). Atomic, like Onigmo's.
+                    // alone (GB4, GB5), and prepended concatenation marks (GB9b) before a regional
+                    // indicator pair (a flag, GB12, GB13) or a code point, followed by combining marks,
+                    // variation selectors, ZWJ, emoji modifiers and tags (GB9, GB9a). An extended
+                    // pictographic code point joins the next one by extenders and one ZWJ (GB11),
+                    // which a second ZWJ does not: those end the cluster. Atomic, like Onigmo's.
                     _sb.Append(
-                        "(?>\\r\\n|" + GraphemeControl + "|\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF]|" +
+                        "(?>\\r\\n|" + GraphemeControl + "|" +
                         "(?:[\\u0600-\\u0605\\u06DD\\u070F\\u0890\\u0891\\u08E2\\u0D4E]+(?!" + GraphemeControl + "))?" +
-                        "(?:" + GraphemeExtendedPictographic + "(?:" + GraphemeExtend + "|\\u200D(?:" + GraphemeExtendedPictographic + ")?)*" +
-                        "|(?:[\\uD800-\\uDBFF][\\uDC00-\\uDFFF]|[^\\uD800-\\uDFFF])(?:" + GraphemeExtend + "|\\u200D)*)" +
+                        "(?:\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF]" +
+                        "|" + GraphemeExtendedPictographic + "(?:(?:" + GraphemeExtend + ")*\\u200D" + GraphemeExtendedPictographic + ")*" +
+                        "|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF]|[^\\uD800-\\uDFFF])(?:" + GraphemeExtend + "|\\u200D)*" +
                         // an undecodable byte is a cluster of its own to Onigmo (TransformForEscapedBytes)
                         (_state.EscapedBytes ? "|[\\uDC00-\\uDCFF])" : ")")
                     );
