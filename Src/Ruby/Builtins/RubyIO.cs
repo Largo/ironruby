@@ -1025,6 +1025,16 @@ namespace IronRuby.Builtins {
                 if (rebuilt != null) {
                     replacedHandle.SetHandleAsInvalid();
                 }
+            } else if (target == 0) {
+                // STDIN keeps the console stream it started with, which only reads: reopened onto a
+                // descriptor opened "r+" it can be written to in MRI (test_io_m17n's
+                // test_stdin_external_encoding_with_reopen), so it gets a stream of the descriptor's
+                // own then. The descriptor stays the process's.
+                IOMode mode;
+                if (TryGetDescriptorMode(target, out mode) && (mode & IOMode.ReadWriteMask) != IOMode.ReadOnly &&
+                    !io.GetStream().BaseStream.CanWrite) {
+                    rebuilt = TryAdoptDescriptor(target, false);
+                }
             }
 
             return true;

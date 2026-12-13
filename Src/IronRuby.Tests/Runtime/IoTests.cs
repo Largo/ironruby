@@ -2081,5 +2081,33 @@ puts log.lines.map { |l| l.sub(/\A.*?warning: /, """") }
 """".write is outdated interface which accepts just one argument
 ");
         }
+
+        /// <summary>
+        /// STDIN reopened onto a descriptor opened "r+" can be written to, as dup2(2) makes it in MRI; it kept the console
+        /// stream that only reads and raised Errno::EBADF (CRuby's TestIO_M17N#test_stdin_external_encoding_with_reopen).
+        /// Expected output is CRuby 4.0's.
+        /// </summary>
+        public void IO_ReopenStdinReadWrite1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+path = File.join(Dir.tmpdir, ""ir_stdin_reopen_#{$$}"")
+saved = STDIN.dup
+f = File.open(path, ""w+"")
+STDIN.reopen(IO.new(f.fileno, ""r+"", autoclose: false))
+STDIN.write ""あ""
+STDIN.flush
+STDIN.reopen(saved)
+f.rewind
+p f.read.b
+f.close
+File.delete(path)
+", @"
+""\xE3\x81\x82""
+");
+        }
     }
 }
