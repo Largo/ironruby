@@ -860,12 +860,20 @@ namespace IronRuby.Runtime.Calls {
         // of a class that changed takes no calls ever again, see IsCurrent).
         private void OnSpent() {
             if (_awaitingRule) {
-                if (_compileRule != null && _binder.Context.Loader.HoldsBackCompilation) {
-                    // as the interpreted rule does (CachedBindingInfo.CheckCompiled): count again, compile once the hold is released
+                bool started = false;
+                if (_compileRule != null && (_binder.Context.Loader.HoldsBackCompilation || !(started = TryStartCompile()))) {
+                    // as the interpreted rule does (CachedBindingInfo.CheckCompiled, DynamicUtils.LightBind): count again, compile once
+                    // the hold is released or the queue has room
                     Interlocked.Exchange(ref _remaining, MinAsyncCompilationThreshold + 2);
                 } else {
                     Interlocked.Exchange(ref _remaining, GetInitialBudget(_binder.Context));
-                    Interlocked.Exchange(ref _compileRule, null)?.Invoke();
+                    var compile = Interlocked.Exchange(ref _compileRule, null);
+                    if (compile != null) {
+                        compile();
+                    } else if (started) {
+                        // another thread started the compile meanwhile, with a place of its own
+                        CompileFinished();
+                    }
                 }
                 // The compile may have landed since _awaitingRule was read above, on the pool thread, which spends the dispatcher
                 // (AnswerUntilCompiled): the budget renewed after that would have the dispatcher answer another budget's calls, kept
@@ -899,6 +907,28 @@ namespace IronRuby.Runtime.Calls {
         // Runs the compile of a hot call's rule (see AnswerUntilCompiled): on the thread pool. Settable for tests, which run it when they choose.
         internal static Action<Action>/*!*/ ScheduleCompile = action => System.Threading.Tasks.Task.Run(action);
 
+        // The compiles of hot calls' rules queued or running (see AnswerUntilCompiled). They are bounded as the DLR's own background
+        // compilations are (BackgroundCompilation.MaxPending, DLR patch 0115), whose count is internal to the DLR: these and the DLR's
+        // together are kept to the bound, give or take the compilations that start between the two reads.
+        private static int _pendingCompiles;
+
+        internal static int PendingCompiles => Volatile.Read(ref _pendingCompiles);
+
+        // Takes a place for a compile about to start, or returns false if the queue is full; a place taken is given back by CompileFinished.
+        private static bool TryStartCompile() {
+            int count = Interlocked.Increment(ref _pendingCompiles);
+            int max = Microsoft.Scripting.Interpreter.BackgroundCompilation.MaxPending;
+            if (max > 0 && count + Microsoft.Scripting.Interpreter.BackgroundCompilation.Pending > max) {
+                Interlocked.Decrement(ref _pendingCompiles);
+                return false;
+            }
+            return true;
+        }
+
+        private static void CompileFinished() {
+            Interlocked.Decrement(ref _pendingCompiles);
+        }
+
         // Set while the dispatcher answers a hot call whose rule is compiled in the background (see AnswerUntilCompiled):
         private volatile bool _awaitingRule;
 
@@ -909,11 +939,12 @@ namespace IronRuby.Runtime.Calls {
         /// Has the dispatcher answer its calls until the rule is compiled (see RubyCallAction.BindWhileCompiling). The compile starts
         /// at the call the interpreted rule would have started it at - the fourth: a rule of threshold N counts N + 1 calls down before
         /// it compiles (ScriptingRuntimeHelpers.InterpretedCallSiteTest) - so a rule that is called less often is not compiled, as it
-        /// was not, nor while the loading of the core prelude holds compilations back. The budget is renewed while the compile runs. The compiled rule goes to the
-        /// binder's cache before the dispatcher is spent, so a site that misses the dispatcher then finds it there. A thread spending
-        /// the budget
-        /// at the same time does not renew it past the switch (see OnSpent); a call already counting it down may still make a few more. If the compile fails the dispatcher
-        /// keeps answering, as an interpreted rule does then.
+        /// was not, nor while the loading of the core prelude holds compilations back or as many compilations wait as the DLR allows
+        /// (TryStartCompile): the dispatcher then counts again, as the interpreted rule does. The budget is renewed while the compile
+        /// runs. The compiled rule goes to the binder's cache before the dispatcher is spent, so a site that misses the dispatcher then
+        /// finds it there. A thread spending the budget at the same time does not renew it past the switch (see OnSpent); a call
+        /// already counting it down may still make a few more. If the compile fails the dispatcher keeps answering, as an interpreted
+        /// rule does then.
         /// </summary>
         internal void AnswerUntilCompiled<T>(RubyCallAction/*!*/ binder, System.Linq.Expressions.Expression<T>/*!*/ rule) where T : class {
             Debug.Assert(binder == _binder);
@@ -921,7 +952,11 @@ namespace IronRuby.Runtime.Calls {
             _remaining = MinAsyncCompilationThreshold + 2;
             if (!HoldCompiledRules) {
                 _compileRule = () => ScheduleCompile(() => {
-                    binder.CacheCompiledRule(rule.Compile());
+                    try {
+                        binder.CacheCompiledRule(rule.Compile());
+                    } finally {
+                        CompileFinished();
+                    }
                     _awaitingRule = false;
                     Interlocked.Exchange(ref _remaining, 0);
                     OnSpent();

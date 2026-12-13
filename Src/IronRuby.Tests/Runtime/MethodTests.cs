@@ -670,6 +670,65 @@ obj.f");
         }
 
         /// <summary>
+        /// The compile of a hot call's rule waits while as many compilations wait as the DLR allows (BackgroundCompilation.MaxPending),
+        /// as an interpreted rule's does: the dispatcher counts again and starts the compile once the queue has room. Without the bound,
+        /// a site whose class versions keep changing queued a compile for each version faster than the pool ran them.
+        /// </summary>
+        public void LibraryDispatcherSpent3() {
+            if (_driver.NoAdaptiveCompilation) { return; }   // no call is hot there (see LibraryDispatcherSpent1)
+
+            int saved = LibraryDispatcher.BudgetOverride;
+            bool savedBridge = RubyCallAction.DispatchWhileCompiling, savedHold = LibraryDispatcher.HoldCompiledRules;
+            var savedSchedule = LibraryDispatcher.ScheduleCompile;
+            int savedMax = Microsoft.Scripting.Interpreter.BackgroundCompilation.MaxPending;
+            LibraryDispatcher.BudgetOverride = 3;
+            RubyCallAction.DispatchWhileCompiling = true;
+            LibraryDispatcher.HoldCompiledRules = false;
+            var scheduled = new System.Collections.Generic.List<Action>();
+            LibraryDispatcher.ScheduleCompile = action => scheduled.Add(action);
+            try {
+                // the DLR's compilations that earlier tests queued are done first: the bound counts them too
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                while (Microsoft.Scripting.Interpreter.BackgroundCompilation.Pending > 0 && watch.ElapsedMilliseconds < 30000) {
+                    System.Threading.Thread.Sleep(10);
+                }
+                Microsoft.Scripting.Interpreter.BackgroundCompilation.MaxPending = 1;
+                int pending = LibraryDispatcher.PendingCompiles;
+                var str = MutableString.CreateAscii("aB");
+                var sites = new CallSite<Func<CallSite, object, object>>[2];
+                for (int s = 0; s < sites.Length; s++) {
+                    var binder = new RubyCallAction(Context, s == 0 ? "swapcase" : "upcase", RubyCallSignature.Simple(0));
+                    sites[s] = CallSite<Func<CallSite, object, object>>.Create(binder);
+                    for (int i = 0; i < 3 + 10; i++) {
+                        Assert(CallsThroughDispatcher(sites[s], str, s == 0 ? "Ab" : "AB"));
+                    }
+                }
+
+                // the first call's compile has the one place; the second's waits, its dispatcher answering
+                Assert(scheduled.Count == 1);
+                Assert(LibraryDispatcher.PendingCompiles == pending + 1);
+
+                // the first compile lands and gives its place back: the second starts at its dispatcher's next count
+                scheduled[0]();
+                Assert(LibraryDispatcher.PendingCompiles == pending);
+                Assert(!CallsThroughDispatcher(sites[0], str, "Ab"));
+                for (int i = 0; i < 10 && scheduled.Count == 1; i++) {
+                    Assert(CallsThroughDispatcher(sites[1], str, "AB"));
+                }
+                Assert(scheduled.Count == 2);
+                scheduled[1]();
+                Assert(LibraryDispatcher.PendingCompiles == pending);
+                Assert(!CallsThroughDispatcher(sites[1], str, "AB"));
+            } finally {
+                LibraryDispatcher.BudgetOverride = saved;
+                RubyCallAction.DispatchWhileCompiling = savedBridge;
+                LibraryDispatcher.HoldCompiledRules = savedHold;
+                LibraryDispatcher.ScheduleCompile = savedSchedule;
+                Microsoft.Scripting.Interpreter.BackgroundCompilation.MaxPending = savedMax;
+            }
+        }
+
+        /// <summary>
         /// A nil block chooses an overload of a library method that takes no block, where a block chooses one that does: the rule
         /// bound for a nil block holds for nil blocks only. (It took later calls with a block too, and ignored the block.)
         /// </summary>
