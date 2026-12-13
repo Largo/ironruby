@@ -3789,7 +3789,10 @@ namespace IronRuby.Builtins {
             string replacement = settings.ReplaceInvalid ? settings.GetReplacement(from, to).ConvertToString() : null;
 
             if (from.CodePage == 50220 && from.Name == "ISO-2022-JP") {
-                string decoded = DecodeIso2022JP(bytes, from, to, strict, replacement);
+                // undef: :replace is honoured here only on its own (a :fallback or xml: is the old way's)
+                string undefReplacement = (settings.ReplaceUndefined && settings.Fallback == null && settings.XmlMode == 0)
+                    ? settings.GetReplacement(from, to).ConvertToString() : null;
+                string decoded = DecodeIso2022JP(bytes, from, to, strict, replacement, settings.ReplaceUndefined, undefReplacement);
                 if (decoded != null) {
                     return decoded;
                 }
@@ -3998,10 +4001,11 @@ namespace IronRuby.Builtins {
         /// that without a word (TestTranscode#test_iso_2022_jp). An invalid sequence is the error, or
         /// the replacement, and what it reads again is read in the state it was found in. The valid
         /// runs are decoded by the stock decoder, each after the escape that was in force; null when
-        /// that refuses one (a JIS row it has no character for), so that the caller reports it.
+        /// that refuses one (a JIS row it has no character for), so that the caller reports it,
+        /// unless undef: :replace replaces each such pair (ReplaceUndefinedIso2022JPRun).
         /// </summary>
         private static string DecodeIso2022JP(byte[]/*!*/ bytes, RubyEncoding/*!*/ from, RubyEncoding/*!*/ to,
-            Encoding/*!*/ strict, string replacement) {
+            Encoding/*!*/ strict, string replacement, bool replaceUndefined, string undefReplacement) {
 
             var result = new StringBuilder(bytes.Length);
             byte[] escape = null;   // the designation in force: null for ASCII
@@ -4033,8 +4037,9 @@ namespace IronRuby.Builtins {
                             bool jis = kind == (byte)'$' && (final == (byte)'@' || final == (byte)'B');
                             if (ascii || jis) {
                                 // the run so far ends here; the next one starts after the escape
-                                if (!AppendIso2022JPRun(result, strict, runEscape, bytes, runStart, i)) {
-                                    return UndefinedIso2022JPRun(from, to, strict, runEscape, bytes, runStart, i, replacement);
+                                if (!AppendIso2022JPRun(result, strict, runEscape, bytes, runStart, i) &&
+                                    !ReplaceUndefinedIso2022JPRun(result, to, strict, runEscape, bytes, runStart, i, undefReplacement)) {
+                                    return UndefinedIso2022JPRun(from, to, strict, runEscape, bytes, runStart, i, replacement, replaceUndefined);
                                 }
                                 escape = new byte[] { c, kind, final };
                                 doubleByte = jis;
@@ -4066,8 +4071,9 @@ namespace IronRuby.Builtins {
                     }
                 }
 
-                if (!AppendIso2022JPRun(result, strict, runEscape, bytes, runStart, i)) {
-                    return UndefinedIso2022JPRun(from, to, strict, runEscape, bytes, runStart, i, replacement);
+                if (!AppendIso2022JPRun(result, strict, runEscape, bytes, runStart, i) &&
+                    !ReplaceUndefinedIso2022JPRun(result, to, strict, runEscape, bytes, runStart, i, undefReplacement)) {
+                    return UndefinedIso2022JPRun(from, to, strict, runEscape, bytes, runStart, i, replacement, replaceUndefined);
                 }
                 if (errorBytes == null) {
                     return result.ToString();
@@ -4089,12 +4095,13 @@ namespace IronRuby.Builtins {
         /// <summary>
         /// MRI reads ISO-2022-JP by way of stateless-ISO-2022-JP and EUC-JP: a JIS pair with no
         /// character is undefined on the leg out of EUC-JP, named by its EUC-JP bytes. Null (the
-        /// caller's old way) when the error is to be replaced or the run is not a JIS one.
+        /// caller's old way) when the error is to be replaced and was not (into a Unicode encoding, undef: :replace with a
+        /// :fallback or xml:; into another, :invalid => :replace), or the run is not a JIS one.
         /// </summary>
         private static string UndefinedIso2022JPRun(RubyEncoding/*!*/ from, RubyEncoding/*!*/ to, Encoding/*!*/ strict,
-            byte[] escape, byte[]/*!*/ bytes, int start, int end, string replacement) {
+            byte[] escape, byte[]/*!*/ bytes, int start, int end, string replacement, bool replaceUndefined) {
             var path = RubyExceptions.ConversionPath(from, to);
-            if (replacement != null || escape == null || escape[1] != (byte)'$' || path.Length < 2 || path[1] != RubyEncoding.UTF8) {
+            if ((to.IsUnicodeEncoding ? replaceUndefined : replacement != null) || escape == null || escape[1] != (byte)'$' || path.Length < 2 || path[1] != RubyEncoding.UTF8) {
                 return null;
             }
             for (int i = start; i + 1 < end; i += 2) {
@@ -4108,6 +4115,25 @@ namespace IronRuby.Builtins {
                 }
             }
             return null;
+        }
+
+        /// <summary>
+        /// undef: :replace for a JIS run with a pair no character stands for: MRI replaces each such pair on the leg out of
+        /// EUC-JP and reads on, "a\e$B~~\e(Bb" is "a\uFFFDb" in UTF-8. Only into a Unicode encoding, which MRI reaches
+        /// by way of UTF-8 (into EUC-JP or Shift_JIS it writes the pair's bytes, which a .NET string cannot carry).
+        /// False if nothing was done.
+        /// </summary>
+        private static bool ReplaceUndefinedIso2022JPRun(StringBuilder/*!*/ result, RubyEncoding/*!*/ to, Encoding/*!*/ strict,
+            byte[] escape, byte[]/*!*/ bytes, int start, int end, string undefReplacement) {
+            if (undefReplacement == null || escape == null || escape[1] != (byte)'$' || !to.IsUnicodeEncoding) {
+                return false;
+            }
+            for (int i = start; i + 1 < end; i += 2) {
+                if (!AppendIso2022JPRun(result, strict, escape, bytes, i, i + 2)) {
+                    result.Append(undefReplacement);
+                }
+            }
+            return true;
         }
 
         private static bool AppendIso2022JPRun(StringBuilder/*!*/ result, Encoding/*!*/ strict, byte[] escape,
