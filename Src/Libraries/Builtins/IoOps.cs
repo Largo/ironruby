@@ -395,6 +395,9 @@ namespace IronRuby.Builtins {
                 // io_reopen copies fptr->mode, FMODE_SYNC with it: STDOUT reopened onto STDERR
                 // writes through as STDERR does, and onto a pipe is buffered as the pipe's IO is.
                 self.AutoFlush = source.AutoFlush;
+                if (redirected == null && self.KernelDescriptor == 0) {
+                    redirected = AdoptStandardInput();
+                }
                 if (redirected != null) {
                     self.Context.SetStream(self.GetFileDescriptor(), redirected);
                     self.SetStream(redirected);
@@ -466,6 +469,7 @@ namespace IronRuby.Builtins {
             if (file != null && sourceFile != null) {
                 file.Path = sourceFile.Path;
                 file.PathEncoding = sourceFile.PathEncoding;
+                file.OriginalPath = sourceFile.OriginalPath;
             } else if (file == null) {
                 SetIOPath(self, GetIOPath(source));
             }
@@ -512,6 +516,16 @@ namespace IronRuby.Builtins {
         }
 
         /// <summary>
+        /// A new stream over descriptor 0 once dup2 has pointed it at another file. The console's
+        /// stream remembers the end of the input it reached, and buffers what it read ahead of
+        /// the old file; MRI's reopen drops its read buffer (rbuf.off = rbuf.len = 0) and reads
+        /// the new file from where the descriptor is. Null if 0 cannot be adopted.
+        /// </summary>
+        private static Stream AdoptStandardInput() {
+            return RubyIO.TryAdoptDescriptor(0);
+        }
+
+        /// <summary>
         /// Reopened by path alone, a stream keeps its access mode, and MRI opens the file the way
         /// that mode would: written to only, it is created and truncated (even $stdout, whose own
         /// mode never said so), appended to, it is created; read-write, it has to be there.
@@ -549,6 +563,7 @@ namespace IronRuby.Builtins {
             if (file != null) {
                 file.Path = io.Context.DecodePath(path);
                 file.PathEncoding = path.Encoding;
+                file.OriginalPath = path.Clone();
             } else {
                 SetIOPath(io, path.Clone());
             }
@@ -562,11 +577,11 @@ namespace IronRuby.Builtins {
                 return io;
             }
 
-            // A standard output stream is the descriptor a child process inherits, so, as with MRI's
+            // A standard stream is the descriptor a child process inherits, so, as with MRI's
             // dup2, the file has to become that descriptor rather than only the stream Ruby
-            // writes through - or system and exec afterwards still reach the terminal.
+            // reads or writes through - or system and exec afterwards still reach the terminal.
             int native = io.KernelDescriptor;
-            if (native == 1 || native == 2) {
+            if (native >= 0 && native <= 2) {
                 var opened = new RubyIO(io.Context, newStream, mode);
                 bool redirected;
                 try {
@@ -576,6 +591,11 @@ namespace IronRuby.Builtins {
                     opened.Close();
                 }
                 if (redirected) {
+                    Stream input = (native == 0) ? AdoptStandardInput() : null;
+                    if (input != null) {
+                        io.Context.SetStream(io.GetFileDescriptor(), input);
+                        io.SetStream(input);
+                    }
                     io.Mode = mode;
                     if (info.HasEncoding) {
                         io.SetEncodings(info.ExternalEncoding, info.InternalEncoding);
@@ -2241,11 +2261,22 @@ namespace IronRuby.Builtins {
                 given.RequireNotFrozen();
             }
             buffer = (given != null && bytes != 0) ? MutableString.CreateBinary() : PrepareReadBuffer(self, given);
-            int bytesRead = self.AppendBytes(buffer, fully ? Math.Min(bytes, ReadChunk) : bytes);
-            if (fully && bytesRead > 0) {
-                int more;
-                while (bytesRead < bytes && (more = self.AppendBytes(buffer, Math.Min(bytes - bytesRead, ReadChunk))) > 0) {
-                    bytesRead += more;
+            int bytesRead;
+            // MRI's io_fread reads into the buffer under rb_str_locktmp_ensure: while the read
+            // waits, another thread changing the buffer gets "can't modify string; temporarily
+            // locked" [ruby-dev:45297].
+            bool locked = LockReadBuffer(given, buffer);
+            try {
+                bytesRead = self.AppendBytes(buffer, fully ? Math.Min(bytes, ReadChunk) : bytes);
+                if (fully && bytesRead > 0) {
+                    int more;
+                    while (bytesRead < bytes && (more = self.AppendBytes(buffer, Math.Min(bytes - bytesRead, ReadChunk))) > 0) {
+                        bytesRead += more;
+                    }
+                }
+            } finally {
+                if (locked) {
+                    given.UnlockTemporarily();
                 }
             }
             if (given != null && !ReferenceEquals(given, buffer)) {
@@ -2255,6 +2286,19 @@ namespace IronRuby.Builtins {
                 buffer = given;
             }
             return (bytesRead == 0 && bytes != 0) ? null : buffer;
+        }
+
+        /// <summary>
+        /// Locks the caller's buffer for a read that goes into a buffer of its own (rb_str_locktmp).
+        /// A buffer that is already locked is one another thread is reading into, and changing it is
+        /// the RuntimeError of rb_str_modify.
+        /// </summary>
+        private static bool LockReadBuffer(MutableString given, MutableString/*!*/ buffer) {
+            if (given == null || ReferenceEquals(given, buffer)) {
+                return false;
+            }
+            given.LockTemporarily();
+            return true;
         }
 
         [RubyMethod("sysread")]
@@ -2294,6 +2338,25 @@ namespace IronRuby.Builtins {
         /// </summary>
         [RubyMethod("__read_available__", RubyMethodAttributes.PrivateInstance)]
         public static MutableString ReadAvailable(RubyIO/*!*/ self, [DefaultProtocol]int bytes) {
+            return ReadAvailableCore(self, bytes);
+        }
+
+        /// <summary>
+        /// The same, with the caller's buffer locked while the read waits, as MRI's io_getpartial
+        /// locks it (rb_str_locktmp_ensure); the Ruby side fills it afterwards.
+        /// </summary>
+        [RubyMethod("__read_available__", RubyMethodAttributes.PrivateInstance)]
+        public static MutableString ReadAvailable(RubyIO/*!*/ self, [DefaultProtocol]int bytes, [NotNull]MutableString/*!*/ outbuf) {
+            outbuf.RequireNotFrozen();
+            outbuf.LockTemporarily();
+            try {
+                return ReadAvailableCore(self, bytes);
+            } finally {
+                outbuf.UnlockTemporarily();
+            }
+        }
+
+        private static MutableString ReadAvailableCore(RubyIO/*!*/ self, int bytes) {
             self.RequireReadable();
             if (bytes < 0) {
                 throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative length " + bytes + " given"));
@@ -2303,10 +2366,17 @@ namespace IronRuby.Builtins {
             if (bytes == 0) {
                 return buffer;
             }
-            if (self.GetReadableStream().DataBuffered) {
-                // MRI's buffer would hold whatever the descriptor had ready - #getc and #ungetc
-                // leave only a byte or so in this one - so what is ready is read on top of it.
-                // With bytes in hand this never raises "would block".
+            var stream = self.GetReadableStream();
+            if (stream.HoldsWhatMriBuffers) {
+                // MRI's io_getpartial answers what its buffer holds (read_buffered_data) and
+                // reads nothing more: after #gets the rest of what the descriptor had is here,
+                // and what was written after it stays in the pipe for the next read.
+                return self.AppendAvailableBytes(buffer, bytes) == 0 ? null : buffer;
+            }
+            if (stream.DataBuffered) {
+                // Only bytes pushed back into a file's buffer by #ungetc: MRI's would hold the
+                // file's next block besides, so what is there is read on top of them. With bytes
+                // in hand this never raises "would block".
                 return ReadOnceWithoutWaiting(self, bytes, buffer);
             }
             return self.AppendAvailableBytes(buffer, bytes) == 0 ? null : buffer;
@@ -2369,10 +2439,13 @@ namespace IronRuby.Builtins {
             // for the rest.
             int buffered = 0;
             if (stream.DataBuffered) {
+                // What MRI's buffer holds is all its read_buffered_data answers (#gets then
+                // #read_nonblock); after only an #ungetc into a file's, its buffer would hold more.
+                bool readAhead = stream.HoldsWhatMriBuffers;
                 Empty();
                 buffered = io.AppendAvailableBytes(buffer, count);
                 count -= buffered;
-                if (count == 0) {
+                if (count == 0 || readAhead) {
                     return buffer;
                 }
             }
@@ -2760,7 +2833,9 @@ namespace IronRuby.Builtins {
             // A byte limit counts the bytes of the converted text, too: "r:iso-8859-1:utf-8" with a
             // limit of 2 reads one "é", which is two bytes once converted, not the two "é"s two
             // bytes of the file hold; a UTF-32LE internal encoding makes every character four.
-            converted = self.HasPendingChars || (self.Enc2 != null && (self.Enc2.MinBytesPerChar > 1 || limit >= 0));
+            // A stateful external encoding (ISO-2022-JP) too: a separator is looked for in the converted text, where a byte
+            // of a shifted character (0x30 of "\e$B\x23\x30") is no "0".
+            converted = self.HasPendingChars || (self.Enc2 != null && (self.Enc2.MinBytesPerChar > 1 || self.Enc2.IsDummy || limit >= 0));
             if (converted) {
                 return ReadLineFromPendingChars(transcode, universal, self, separator, limit);
             }
@@ -2953,9 +3028,24 @@ namespace IronRuby.Builtins {
                 self.RequireReadable();
                 return ReadPendingChar(transcode, universal, self);
             }
-            object c = GetcFromStream(transcode, universal, self);
+            object c = OneConvertedChar(transcode, universal, self, GetcFromStream(transcode, universal, self));
             if (c == null) {
                 self.ClearPendingChars();
+            }
+            return c;
+        }
+
+        /// <summary>
+        /// The first character of what the stream converted, the rest kept in the character buffer for the next read, as MRI's
+        /// io_getc takes one off its cbuf: the bytes handed to a converter can come out as more than one character (an invalid
+        /// sequence replaced with invalid: :replace, and the byte after it that the converter read again).
+        /// </summary>
+        private static object OneConvertedChar(TranscodeStorage/*!*/ transcode, TranscodeStorage/*!*/ universal, RubyIO/*!*/ self, object c) {
+            var text = c as MutableString;
+            if (text != null && self.Enc2 != null && text.GetByteCount() > 1 && text.GetCharCount() > 1) {
+                byte[] bytes = text.ToByteArray();
+                self.AppendPendingChars(bytes, 0, bytes.Length);
+                return ReadPendingChar(transcode, universal, self);
             }
             return c;
         }
@@ -3017,7 +3107,8 @@ namespace IronRuby.Builtins {
 
         // The next character of the converted text: what is pending, then the stream's.
         private static MutableString ReadConvertedChar(TranscodeStorage/*!*/ transcode, TranscodeStorage/*!*/ universal, RubyIO/*!*/ self) {
-            return self.HasPendingChars ? ReadPendingChar(transcode, universal, self) : GetcFromStream(transcode, universal, self) as MutableString;
+            return self.HasPendingChars ? ReadPendingChar(transcode, universal, self) :
+                OneConvertedChar(transcode, universal, self, GetcFromStream(transcode, universal, self)) as MutableString;
         }
 
         /// <summary>
@@ -3119,26 +3210,30 @@ namespace IronRuby.Builtins {
             }
 
             RubyEncoding encoding = GetExternalEncoding(self) ?? self.Context.DefaultExternalEncoding;
-            // A universal newline stream reads "\r\n" as one "\n", not two characters.
-            if (first == '\r' && encoding.IsAsciiIdentity && IsUniversalNewline(universal, self)
+            // A universal newline stream reads "\r\n" as one "\n", not two characters; ISO-2022-JP spells them in ASCII too.
+            if (first == '\r' && (encoding.IsAsciiIdentity || IsIso2022JP(encoding)) && IsUniversalNewline(universal, self)
                 && self.PeekByteNormalizeEoln() == '\n') {
                 first = self.ReadByteNormalizeEoln();
             }
-            MutableString c = ReadCharacter(self, (byte)first, encoding);
+            bool converting = self.Enc2 != null || self.ConversionOptions != null;
+            MutableString c = converting ? ReadConvertedUnit(self, (byte)first, encoding) : ReadCharacter(self, (byte)first, encoding);
+            if (c == null) {
+                return null;
+            }
             // In a wide encoding the "\r" and the "\n" are characters to compare, not bytes.
             if (encoding.MinBytesPerChar > 1 && IsUniversalNewline(universal, self) && IsCharacter(c, encoding, "\r")) {
                 int next = self.ReadByteNormalizeEoln();
                 if (next != -1) {
-                    MutableString following = ReadCharacter(self, (byte)next, encoding);
-                    if (IsCharacter(following, encoding, "\n")) {
+                    MutableString following = converting ? ReadConvertedUnit(self, (byte)next, encoding) : ReadCharacter(self, (byte)next, encoding);
+                    if (following != null && IsCharacter(following, encoding, "\n")) {
                         c = following;
-                    } else {
+                    } else if (following != null) {
                         byte[] bytes = following.ToByteArray();
                         PushBack(self, bytes, 0, bytes.Length);
                     }
                 }
             }
-            if (self.Enc2 != null || self.ConversionOptions != null) {
+            if (converting) {
                 var site = transcode.GetCallSite("__transcode__", new RubyCallSignature(1, RubyCallFlags.HasImplicitSelf));
                 return site.Target(site, self, c);
             }
@@ -3167,7 +3262,7 @@ namespace IronRuby.Builtins {
         /// the shortest valid run of up to four bytes is the character, and the lead byte alone
         /// when there is none. Bytes read past the character are pushed back.
         /// </summary>
-        private static MutableString/*!*/ ReadCharacter(RubyIO/*!*/ self, byte first, RubyEncoding/*!*/ encoding) {
+        private static MutableString/*!*/ ReadCharacter(RubyIO/*!*/ self, byte first, RubyEncoding/*!*/ encoding, bool keepPrefix = false) {
             if ((first < 0x80 && encoding.IsAsciiIdentity) || encoding == RubyEncoding.Binary) {
                 return MutableString.CreateBinary(new byte[] { first }, encoding);
             }
@@ -3205,6 +3300,21 @@ namespace IronRuby.Builtins {
                         break;
                     }
                     if (next < low || next > high) {
+                        if (keepPrefix) {
+                            // the byte goes with the sequence it breaks, which a converter then gives back to be read again;
+                            // one that is not ASCII brings the character it starts along, so that a converter that replaces
+                            // the broken sequence (invalid: :replace) does not take that character for one the end of its
+                            // input cut short ("\xE3\x81" followed by "\xC3\xA9" is "\uFFFD\u00E9", as MRI reads it)
+                            if (next >= 0x80) {
+                                byte[] following = ReadCharacter(self, (byte)next, encoding, keepPrefix: true).ToByteArray();
+                                byte[] unit = new byte[count + following.Length];
+                                Buffer.BlockCopy(bytes, 0, unit, 0, count);
+                                Buffer.BlockCopy(following, 0, unit, count, following.Length);
+                                return MutableString.CreateBinary(unit, encoding);
+                            }
+                            bytes[count++] = (byte)next;
+                            break;
+                        }
                         self.PushBack((byte)next);
                         PushBack(self, bytes, 1, count);
                         count = 1;
@@ -3229,6 +3339,131 @@ namespace IronRuby.Builtins {
                 }
                 bytes[count++] = (byte)next;
             }
+        }
+
+        /// <summary>
+        /// What a stream that converts from UTF-16 or UTF-32 hands its converter at a time, as MRI's transcoder reads it: a code
+        /// unit, and in UTF-16 a high surrogate together with the unit after it. That is a character when the unit is a low
+        /// surrogate; when it is not, converting the pair fails on the high surrogate and gives the unit back to be read again
+        /// ("\x00\xD8" followed by "A\x00"), as MRI's does. A unit cut short by the end of the stream is incomplete. Other
+        /// encodings are read a character at a time (ReadCharacter).
+        /// </summary>
+        private static MutableString ReadConvertedUnit(RubyIO/*!*/ self, byte first, RubyEncoding/*!*/ encoding) {
+            if (IsIso2022JP(encoding)) {
+                return ReadIso2022JPUnit(self, first, encoding);
+            }
+            int unit;
+            bool bigEndian;
+            switch (encoding.CodePage) {
+                case RubyEncoding.CodePageUTF16LE: unit = 2; bigEndian = false; break;
+                case RubyEncoding.CodePageUTF16BE: unit = 2; bigEndian = true; break;
+                case RubyEncoding.CodePageUTF32LE: unit = 4; bigEndian = false; break;
+                case RubyEncoding.CodePageUTF32BE: unit = 4; bigEndian = true; break;
+                default:
+                    // A transcoder fails on the whole of a UTF-8 sequence that a byte breaks off and reads that byte again
+                    // ("\xE3\x81" followed by "a"): the converter is handed both.
+                    var c = ReadCharacter(self, first, encoding, keepPrefix: self.Enc2 != null);
+                    if (self.Enc2 == null && c.GetByteCount() > 1 && c.ContainsInvalidCharacters()) {
+                        // Only newline decorators: MRI's io_getc measures the text they pass through, where a
+                        // character the end of the stream cut short is its first byte alone (rb_enc_mbclen).
+                        byte[] read = c.ToByteArray();
+                        PushBack(self, read, 1, read.Length);
+                        return MutableString.CreateBinary(new byte[] { first }, encoding);
+                    }
+                    return c;
+            }
+
+            byte[] bytes = new byte[4];
+            bytes[0] = first;
+            int count = 1;
+            while (count < unit) {
+                int next = self.ReadByteNormalizeEoln();
+                if (next == -1) {
+                    return MutableString.CreateBinary(Slice(bytes, count), encoding);
+                }
+                bytes[count++] = (byte)next;
+            }
+            if (unit == 2 && (bytes[bigEndian ? 0 : 1] & 0xFC) == 0xD8) {
+                // a high surrogate: the unit after it goes with it
+                while (count < 4) {
+                    int next = self.ReadByteNormalizeEoln();
+                    if (next == -1) {
+                        break;
+                    }
+                    bytes[count++] = (byte)next;
+                }
+                if (count < 4) {
+                    // the end of the stream: the high surrogate is incomplete, and what follows it is read again
+                    PushBack(self, bytes, 2, count);
+                    count = 2;
+                }
+            }
+            return MutableString.CreateBinary(Slice(bytes, count), encoding);
+        }
+
+        /// <summary>
+        /// One character of ISO-2022-JP, a stateful encoding, for a stream that converts it: the escape sequences before it,
+        /// and the one that designated its character set when that is not ASCII, so that it converts by itself
+        /// ("\e$B\x23\x30"). The designation is put back in front of the bytes that follow, so that what reads them next -
+        /// another #getc, #read, #ungetc's character buffer - reads them in the right set, as MRI's converter keeps its
+        /// state. Null when only escape sequences are left before the end of the stream.
+        /// </summary>
+        private static MutableString ReadIso2022JPUnit(RubyIO/*!*/ self, byte first, RubyEncoding/*!*/ encoding) {
+            var unit = new List<byte>();
+            byte[] designation = null;
+            int b = first;
+            while (b == 0x1B) {
+                var escape = new List<byte> { 0x1B };
+                int b1 = self.ReadByteNormalizeEoln();
+                int b2 = (b1 == '(' || b1 == '$') ? self.ReadByteNormalizeEoln() : -1;
+                if (b1 != -1) { escape.Add((byte)b1); }
+                if (b2 != -1) { escape.Add((byte)b2); }
+                bool known = (b1 == '(' && (b2 == 'B' || b2 == 'J')) || (b1 == '$' && (b2 == '@' || b2 == 'B'));
+                if (!known) {
+                    // not a designation ISO-2022-JP has: the converter reports it
+                    unit.AddRange(escape);
+                    return MutableString.CreateBinary(unit.ToArray(), encoding);
+                }
+                designation = (b1 == '(' && b2 == 'B') ? null : escape.ToArray();
+                unit.Clear();
+                if (designation != null) {
+                    unit.AddRange(designation);
+                }
+                b = self.ReadByteNormalizeEoln();
+                if (b == -1) {
+                    return null;
+                }
+            }
+            unit.Add((byte)b);
+            bool doubleByte = designation != null && designation[1] == '$';
+            if (doubleByte && b >= 0x21 && b <= 0x7E) {
+                int second = self.ReadByteNormalizeEoln();
+                if (second != -1) {
+                    unit.Add((byte)second);
+                }
+            }
+            if (designation != null) {
+                // A stream with nothing to read yet (a pipe whose writer waits for an answer) is not waited on for the
+                // byte after a complete character: the designation goes back in front of whatever comes, an escape
+                // sequence included, which only replaces it. Looking at that byte is for a stream that has it, where
+                // an escape sequence or the end of the stream after the character leaves no designation behind.
+                if (!IsReady(self, Readiness.Read)) {
+                    PushBack(self, designation, 0, designation.Length);
+                    return MutableString.CreateBinary(unit.ToArray(), encoding);
+                }
+                int next = self.ReadByteNormalizeEoln();
+                if (next != -1) {
+                    self.PushBack((byte)next);
+                    if (next != 0x1B) {
+                        PushBack(self, designation, 0, designation.Length);
+                    }
+                }
+            }
+            return MutableString.CreateBinary(unit.ToArray(), encoding);
+        }
+
+        private static bool IsIso2022JP(RubyEncoding/*!*/ encoding) {
+            return encoding.CodePage == 50220 && encoding.Name == "ISO-2022-JP";
         }
 
         private static byte[]/*!*/ Slice(byte[]/*!*/ bytes, int count) {

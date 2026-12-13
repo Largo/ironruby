@@ -26,10 +26,12 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("list", RubyMethodAttributes.PublicSingleton)]
         public static Hash/*!*/ List(RubyContext/*!*/ context, RubyModule/*!*/ self) {
+            // MRI's sig_list keys the hash with rb_fstring_cstr: the names are the interned frozen
+            // strings, the same objects on every call.
             Hash result = new Hash(context);
-            result.Add(MutableString.CreateAscii("EXIT"), ScriptingRuntimeHelpers.Int32ToObject(0));
+            result.Add(RubyOps.InternFrozenString(MutableString.CreateAscii("EXIT")), ScriptingRuntimeHelpers.Int32ToObject(0));
             foreach (var entry in PosixSignals.Numbers) {
-                result.Add(MutableString.CreateAscii(entry.Key), ScriptingRuntimeHelpers.Int32ToObject(entry.Value));
+                result.Add(RubyOps.InternFrozenString(MutableString.CreateAscii(entry.Key)), ScriptingRuntimeHelpers.Int32ToObject(entry.Value));
             }
             return result;
         }

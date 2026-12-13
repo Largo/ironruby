@@ -144,6 +144,7 @@ namespace IronRuby.Builtins {
                     MutableString strPath = Protocols.CastToString(toStr, path);
                     self.Path = context.DecodePath(strPath);
                     self.PathEncoding = strPath.Encoding;
+                    self.OriginalPath = strPath.Clone();
                 }
             } else {
                 Reinitialize(self, Protocols.CastToPath(toPath, descriptorOrPath), info, permissions);
@@ -160,7 +161,14 @@ namespace IronRuby.Builtins {
             bool creating = (info.Mode & IOMode.CreateIfNotExists) != 0
                 && !file.Context.Platform.FileExists(strPath);
 
-            var stream = RubyFile.OpenFileStream(file.Context, strPath, info.Mode);
+            Stream stream;
+            try {
+                stream = RubyFile.OpenFileStream(file.Context, strPath, info.Mode);
+            } catch (Exception e) {
+                // the message names the path in its own encoding ([ruby-dev:45279])
+                RubyExceptions.WithPathInMessage(e, path, strPath);
+                throw;
+            }
 
             if (creating && permission != 0 && Posix.IsAvailable) {
                 int umask = NativeUmask(0);
@@ -171,6 +179,7 @@ namespace IronRuby.Builtins {
 
             file.Path = strPath;
             file.PathEncoding = path.Encoding;
+            file.OriginalPath = path.Clone();
             // as RubyFile's constructor does: O_NOFOLLOW is for this open only, not the IO's mode
             file.Mode = info.Mode & ~IOMode.NoFollow;
             file.SetStream(stream);
@@ -1204,7 +1213,28 @@ namespace IronRuby.Builtins {
             if (pattern.IndexOf('\0') >= 0) {
                 throw RubyExceptions.CreateArgumentError("string contains null byte");
             }
-            return Glob.FnMatch(pattern.ConvertToString(), Protocols.CastToPath(toPath, path).ConvertToString(), flags);
+            MutableString strPath = Protocols.CastToPath(toPath, path);
+
+            // MRI's file_fnmatch: a path whose encoding is incompatible with the pattern's does
+            // not match it; under FNM_EXTGLOB the check is made per brace alternative
+            // (fnmatch_brace), whose FNM_NOMATCH for an alternative it refuses counts as a
+            // match (see Glob.FnMatchAsciiAlternatives) [Bug #7911].
+            if (pattern.Encoding != strPath.Encoding) {
+                if ((flags & Glob.FnmExtGlob) != 0) {
+                    if (!pattern.Encoding.IsAsciiIdentity || !strPath.Encoding.IsAsciiIdentity) {
+                        return true;
+                    }
+                    if (!strPath.IsAscii()) {
+                        // fnmatch_brace matches the path's bytes in the pattern's encoding: a BINARY "?" is one
+                        // byte of a UTF-8 "\u00E9", and "??" is all of it
+                        MutableString bytes = MutableString.CreateBinary(strPath.ToByteArray(), pattern.Encoding);
+                        return Glob.FnMatchAsciiAlternatives(pattern.ConvertToString(), bytes.ConvertToString(), flags);
+                    }
+                } else if (pattern.GetCompatibleEncoding(strPath) == null) {
+                    return false;
+                }
+            }
+            return Glob.FnMatch(pattern.ConvertToString(), strPath.ConvertToString(), flags);
         }
 
         #endregion
@@ -2074,6 +2104,10 @@ namespace IronRuby.Builtins {
             self.RequireInitialized();
             if (self.Path == null) {
                 return null;
+            }
+            // the bytes it was opened with, which the name decoded from them need not give back
+            if (self.OriginalPath != null) {
+                return self.OriginalPath.Clone();
             }
             // File#path hands back the path in the encoding it was opened with, made from its characters: not from
             // EncodePath's text, which under LANG=C is the name's UTF-8 bytes in a BINARY string, and read back as

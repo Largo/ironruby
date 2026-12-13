@@ -345,7 +345,7 @@ namespace IronRuby.Runtime {
                 }
             }
 
-            return LoadFromPath(globalScope, self, strPath, path.Encoding, flags, out loaded);
+            return LoadFromPath(globalScope, self, strPath, path, flags, out loaded);
         }
 
         #region Assemblies
@@ -636,12 +636,35 @@ namespace IronRuby.Runtime {
         /// and answered nil for every load error because nothing ever set it.
         /// </summary>
         private Exception/*!*/ MissingFileError(string/*!*/ path) {
-            Exception error = RubyExceptions.CreateLoadError(String.Format("cannot load such file -- {0}", path));
-            _context.SetInstanceVariable(error, "@path", _context.EncodePath(path));
+            return MissingFileError(path, null);
+        }
+
+        /// <summary>
+        /// MRI's load_failed formats the name it was given into the message, so a non-ASCII name
+        /// keeps its encoding there and in LoadError#path: require of a Windows-31J name raises a
+        /// Windows-31J message that ends with that name [ruby-core:31915]. The name's own bytes are
+        /// used: the decoded path does not always encode back into the name's encoding (a BINARY
+        /// name is decoded as UTF-8, and a byte not valid there becomes U+FFFD).
+        /// </summary>
+        private Exception/*!*/ MissingFileError(string/*!*/ path, MutableString given) {
+            string message = String.Format("cannot load such file -- {0}", path);
+            Exception error = RubyExceptions.CreateLoadError(message);
+            if (given != null && given.Encoding.IsAsciiIdentity && !given.IsAscii()) {
+                byte[] prefix = System.Text.Encoding.ASCII.GetBytes("cannot load such file -- ");
+                byte[] name = given.ToByteArray();
+                byte[] bytes = new byte[prefix.Length + name.Length];
+                Buffer.BlockCopy(prefix, 0, bytes, 0, prefix.Length);
+                Buffer.BlockCopy(name, 0, bytes, prefix.Length, name.Length);
+                RubyExceptionData.InitializeException(error, MutableString.CreateBinary(bytes, given.Encoding));
+                _context.SetInstanceVariable(error, "@path", MutableString.CreateBinary(name, given.Encoding));
+            } else {
+                _context.SetInstanceVariable(error, "@path", _context.EncodePath(path));
+            }
             return error;
         }
 
-        private bool LoadFromPath(Scope globalScope, object self, string/*!*/ path, RubyEncoding/*!*/ pathEncoding, LoadFlags flags, out object loaded) {
+        private bool LoadFromPath(Scope globalScope, object self, string/*!*/ path, MutableString/*!*/ givenPath, LoadFlags flags, out object loaded) {
+            RubyEncoding pathEncoding = givenPath.Encoding;
             Assert.NotNull(pathEncoding, path);
 
             string[] sourceFileExtensions;
@@ -661,7 +684,7 @@ namespace IronRuby.Runtime {
                     loaded = null;
                     return false;
                 }
-                throw MissingFileError(path);
+                throw MissingFileError(path, givenPath);
             }
 
             ResolvedFile file = files.First();
@@ -705,6 +728,9 @@ namespace IronRuby.Runtime {
 
                     bool circular = _unfinishedFiles.ContainsKey(file.Path);
                     claimed = !circular && !AlreadyLoaded(path, files, flags);
+                    if (claimed && file.SourceUnit != null && (flags & LoadFlags.ResolveLoaded) == 0 && LoadedThroughAnotherPath(file.Path)) {
+                        claimed = false;
+                    }
                     if (claimed) {
                         // save path as is, no canonicalization nor combination with an extension or directory:
                         _unfinishedFiles.Add(file.Path, Thread.CurrentThread);
@@ -963,6 +989,11 @@ namespace IronRuby.Runtime {
                 // directory, so the feature - and __FILE__ in it - gets an absolute path
                 string dir = loadPath;
                 try {
+                    // MRI's rb_get_expanded_load_path expands "~" in an entry with the HOME of
+                    // the moment, so changing ENV["HOME"] moves the entry [ruby-core:47970].
+                    if (dir == "~" || dir.StartsWith("~/", StringComparison.Ordinal) || dir.StartsWith("~\\", StringComparison.Ordinal)) {
+                        dir = RubyUtils.ExpandPath(_context.Platform, dir);
+                    }
                     if (dir.Length > 0 && !Platform.IsAbsolutePath(dir)) {
                         dir = Platform.GetFullPath(dir);
                     }
@@ -1279,7 +1310,9 @@ namespace IronRuby.Runtime {
             lock (_pendingAutoloads) {
                 for (int i = _pendingAutoloads.Count - 1; i >= 0; i--) {
                     RubyModule.AutoloadedConstant autoload;
-                    if (!_pendingAutoloads[i].TryGetTarget(out autoload) || autoload.Loaded) {
+                    // One another thread has begun is still to be taken over: that thread is waiting
+                    // for this file, and this one would otherwise wait for it [Bug #14742].
+                    if (!_pendingAutoloads[i].TryGetTarget(out autoload) || autoload.Loaded && !autoload.IsLoading) {
                         _pendingAutoloads.RemoveAt(i);
                     } else if (autoload.FeatureName == name) {
                         if (candidates == null) {
@@ -1463,6 +1496,56 @@ namespace IronRuby.Runtime {
             }
         }
 
+        // The symlink-free path of each feature looked at, and whether any differed from its path.
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string>/*!*/ _featureRealPaths =
+            new System.Collections.Concurrent.ConcurrentDictionary<string, string>(StringComparer.Ordinal);
+        private volatile bool _linkedFeatures;
+
+        private string/*!*/ FeatureRealPath(string/*!*/ path) {
+            return _featureRealPaths.GetOrAdd(path, (p) => {
+                try {
+                    string full = Platform.GetFullPath(p);
+                    FileSystemInfo target = File.ResolveLinkTarget(full, true);
+                    string resolved = (target != null) ? target.FullName : full;
+                    string dir = Path.GetDirectoryName(resolved);
+                    return String.IsNullOrEmpty(dir) ? resolved : Path.Combine(ResolveDirectoryLinks(dir), Path.GetFileName(resolved));
+                } catch (Exception) {
+                    return p;
+                }
+            });
+        }
+
+        /// <summary>
+        /// MRI's require_internal also counts a file as loaded when its realpath is the realpath of
+        /// a feature in $" (vm->loaded_features_realpaths), so one file reached through a symlink
+        /// and through its own path runs once: a require_relative from a file loaded through a
+        /// link resolves against the link's target [Bug #17885]. Only once some feature has been
+        /// found to differ from its realpath are the features' realpaths compared at all.
+        /// </summary>
+        private bool LoadedThroughAnotherPath(string/*!*/ path) {
+            if (Path.DirectorySeparatorChar != '/') {
+                return false;
+            }
+            string real = FeatureRealPath(path);
+            if (real != path) {
+                _linkedFeatures = true;
+            }
+            if (!_linkedFeatures) {
+                return false;
+            }
+            foreach (object feature in GetLoadedFiles()) {
+                var loaded = feature as MutableString;
+                if (loaded == null) {
+                    continue;
+                }
+                string loadedPath = loaded.ToString();
+                if (loadedPath.Length > 0 && loadedPath[0] == '/' && FeatureRealPath(loadedPath) == real) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         private void FileLoaded(MutableString/*!*/ path, LoadFlags flags) {
             if ((flags & LoadFlags.LoadOnce) != 0) {
                 AddLoadedFile(path);
@@ -1504,7 +1587,7 @@ namespace IronRuby.Runtime {
                 }
 
                 // Publish the contents of the file, keyed by the file name
-                MutableString path = MutableString.Create(file.Document.FileName, _context.GetPathEncoding());
+                MutableString path = RubyContext.CreatePathString(file.Document.FileName, _context.GetPathEncoding());
                 scriptLines[path] = lines;
             }
         }

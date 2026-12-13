@@ -3767,13 +3767,16 @@ namespace IronRuby.Runtime {
             try {
                 bool once = ((options & RubyRegexOptions.Once) == RubyRegexOptions.Once) || isLiteralWithoutSubstitutions;
                 if (once) {
-                    // Note that the user is responsible for thread synchronization
-                    if (regexpCache.Value == null) {
+                    // Note that the user is responsible for thread synchronization. An interpolated /.../o is
+                    // built only when EnterRegexOnce let it be, and a fiber of the same thread may have built
+                    // it meanwhile: each build answers its own regexp, and the last to finish is kept.
+                    if (regexpCache.Value == null || !isLiteralWithoutSubstitutions) {
                         var made = CreateFrozen(createRegex, isLiteralWithoutSubstitutions);
                         if (context != null) {
                             made.ReportWarnings(context);
                         }
                         regexpCache.Value = made;
+                        return made;
                     }
                     return regexpCache.Value;
                 } else {
@@ -3816,6 +3819,73 @@ namespace IronRuby.Runtime {
             return result;
         }
 
+        /// <summary>
+        /// MRI's `once' instruction, which an interpolated /.../o compiles to: the first evaluation runs
+        /// the interpolations and builds the regexp, every later one answers it without running them,
+        /// and a thread that arrives while another is still building it waits for that one's regexp.
+        /// Answers the regexp built already, or null with the build claimed: the caller builds it and
+        /// hands it to <see cref="ExitRegexOnce"/>, which it calls whether or not the build succeeds.
+        /// The claim belongs to the Ruby thread, not to the CLR thread a fiber runs on: an interpolation
+        /// that switches fibers leaves its worker parked, and another fiber of the same thread that
+        /// reaches the literal builds it too rather than wait for a fiber only its own thread can resume
+        /// (MRI's vm_once_dispatch runs a once the running thread is already in again, and the last
+        /// build to finish is the regexp).
+        /// </summary>
+        [Emitted]
+        public static RubyRegex EnterRegexOnce(StrongBox<RubyRegex>/*!*/ box) {
+            var result = Volatile.Read(ref box.Value);
+            if (result != null) {
+                return result;
+            }
+            var claim = _regexOnceClaims.GetValue(box, _ => new RegexOnceClaim());
+            Thread thread = RubyUtils.CurrentRubyThread;
+            lock (claim) {
+                while (true) {
+                    result = box.Value;
+                    if (result != null) {
+                        return result;
+                    }
+                    if (claim.Owner == null || claim.Owner == thread) {
+                        claim.Owner = thread;
+                        claim.Builds++;
+                        return null;
+                    }
+                    Monitor.Wait(claim);
+                }
+            }
+        }
+
+        // Who is building an interpolated /.../o literal's regexp, and how many of its fibers are.
+        private sealed class RegexOnceClaim {
+            public Thread Owner;
+            public int Builds;
+        }
+
+        private static readonly ConditionalWeakTable<StrongBox<RubyRegex>, RegexOnceClaim> _regexOnceClaims =
+            new ConditionalWeakTable<StrongBox<RubyRegex>, RegexOnceClaim>();
+
+        [Emitted]
+        public static RubyRegex/*!*/ SetRegexOnce(StrongBox<RubyRegex>/*!*/ box, RubyRegex/*!*/ regex) {
+            Volatile.Write(ref box.Value, regex);
+            return regex;
+        }
+
+        [Emitted]
+        public static void ExitRegexOnce(StrongBox<RubyRegex>/*!*/ box) {
+            RegexOnceClaim claim;
+            if (!_regexOnceClaims.TryGetValue(box, out claim)) {
+                return;
+            }
+            // a fiber that the interpolation switched away from finishes on its own worker, so the
+            // claim is given up by count, not by the CLR thread that made it
+            lock (claim) {
+                if (claim.Builds > 0 && --claim.Builds == 0) {
+                    claim.Owner = null;
+                }
+                Monitor.PulseAll(claim);
+            }
+        }
+
         // A literal without substitutions is built once and cached in its site's box, so every
         // later evaluation only reads the box. The construction is split off: the delegate it
         // makes captures the parameters, and a closure over parameters is allocated on entry to
@@ -3843,6 +3913,12 @@ namespace IronRuby.Runtime {
         [Emitted]
         public static RubyRegex/*!*/ CreateRegexM(MutableString str1, RubyEncoding/*!*/ encoding, RubyRegexOptions options, StrongBox<RubyRegex> regexpCache,
             RubyContext/*!*/ context) {
+            // MRI's /#{x}/ starts from an empty literal fragment, as /a#{x}/ starts from "a", and in a
+            // US-ASCII file an ASCII fragment of a regexp is BINARY (reg_fragment_setenc): that is
+            // what makes /#{'\xc2\xa1'}/ there a fixed BINARY regexp, as /a#{'\xc2\xa1'}/ is.
+            if (encoding == RubyEncoding.Ascii && (options & RubyRegexOptions.EncodingMask) == 0) {
+                return CreateRegexLM(String.Empty, str1, RubyEncoding.Binary, options, regexpCache, context);
+            }
             Func<RubyRegex> createRegex = delegate { var fixedEncoding = DynamicRegexEncoding(options, str1); return new RubyRegex(InDynamicRegexEncoding(CreateMutableStringM(str1, encoding), options, fixedEncoding, str1), options); };
             return CreateRegexWorker(options, regexpCache, false, createRegex, context);
         }

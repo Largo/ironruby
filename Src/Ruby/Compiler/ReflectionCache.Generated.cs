@@ -238,6 +238,8 @@ namespace IronRuby.Compiler {
         private static MethodInfo _EnterLightMethod;
         public static MethodInfo/*!*/ EnterLoop { get { return _EnterLoop ?? (_EnterLoop = CallInstruction.CacheAction<IronRuby.Runtime.RubyScope>(RubyOps.EnterLoop)); } }
         private static MethodInfo _EnterLoop;
+        public static MethodInfo/*!*/ EnterRegexOnce { get { return _EnterRegexOnce ?? (_EnterRegexOnce = CallInstruction.CacheFunc<System.Runtime.CompilerServices.StrongBox<IronRuby.Builtins.RubyRegex>, IronRuby.Builtins.RubyRegex>(RubyOps.EnterRegexOnce)); } }
+        private static MethodInfo _EnterRegexOnce;
         public static MethodInfo/*!*/ EnterRescue { get { return _EnterRescue ?? (_EnterRescue = CallInstruction.CacheAction<IronRuby.Runtime.RubyScope>(RubyOps.EnterRescue)); } }
         private static MethodInfo _EnterRescue;
         public static MethodInfo/*!*/ EnterScopeFreeBlock { get { return _EnterScopeFreeBlock ?? (_EnterScopeFreeBlock = CallInstruction.CacheFunc<System.Boolean>(RubyOps.EnterScopeFreeBlock)); } }
@@ -262,6 +264,8 @@ namespace IronRuby.Compiler {
         private static MethodInfo _ExistsUnsplatCompare;
         public static MethodInfo/*!*/ FreezeObject { get { return _FreezeObject ?? (_FreezeObject = GetMethod(typeof(RubyOps), "FreezeObject")); } }
         private static MethodInfo _FreezeObject;
+        public static MethodInfo/*!*/ ExitRegexOnce { get { return _ExitRegexOnce ?? (_ExitRegexOnce = CallInstruction.CacheAction<System.Runtime.CompilerServices.StrongBox<IronRuby.Builtins.RubyRegex>>(RubyOps.ExitRegexOnce)); } }
+        private static MethodInfo _ExitRegexOnce;
         public static MethodInfo/*!*/ GetActiveRefinements { get { return _GetActiveRefinements ?? (_GetActiveRefinements = CallInstruction.CacheFunc<IronRuby.Runtime.RubyScope, IronRuby.Runtime.RefinementActivation>(RubyOps.GetActiveRefinements)); } }
         private static MethodInfo _GetActiveRefinements;
         public static MethodInfo/*!*/ GetArrayItem { get { return _GetArrayItem ?? (_GetArrayItem = CallInstruction.CacheFunc<System.Collections.IList, System.Int32, System.Object>(RubyOps.GetArrayItem)); } }
@@ -652,6 +656,8 @@ namespace IronRuby.Compiler {
         private static MethodInfo _SetMissingMethodArguments;
         public static MethodInfo/*!*/ SetQualifiedConstant { get { return _SetQualifiedConstant ?? (_SetQualifiedConstant = CallInstruction.CacheFunc<System.Object, System.Object, IronRuby.Runtime.RubyScope, System.String, System.String, System.Int32, IronRuby.Builtins.RubyEncoding, System.Object>(RubyOps.SetQualifiedConstant)); } }
         private static MethodInfo _SetQualifiedConstant;
+        public static MethodInfo/*!*/ SetRegexOnce { get { return _SetRegexOnce ?? (_SetRegexOnce = CallInstruction.CacheFunc<System.Runtime.CompilerServices.StrongBox<IronRuby.Builtins.RubyRegex>, IronRuby.Builtins.RubyRegex, IronRuby.Builtins.RubyRegex>(RubyOps.SetRegexOnce)); } }
+        private static MethodInfo _SetRegexOnce;
         public static MethodInfo/*!*/ SetUnqualifiedConstant { get { return _SetUnqualifiedConstant ?? (_SetUnqualifiedConstant = CallInstruction.CacheFunc<System.Object, IronRuby.Runtime.RubyScope, System.String, System.String, System.Int32, IronRuby.Builtins.RubyEncoding, System.Object>(RubyOps.SetUnqualifiedConstant)); } }
         private static MethodInfo _SetUnqualifiedConstant;
         public static MethodInfo/*!*/ ShiftOptionalSplatArgument { get { return _ShiftOptionalSplatArgument ?? (_ShiftOptionalSplatArgument = CallInstruction.CacheFunc<System.Object, System.Int32, System.Object>(RubyOps.ShiftOptionalSplatArgument)); } }

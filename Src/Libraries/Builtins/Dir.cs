@@ -110,7 +110,8 @@ namespace IronRuby.Builtins {
             try {
                 self._rawEntries = self.Platform.GetFileSystemEntries(strName, "*");
             } catch (Exception ex) {
-                throw ToRubyException(ex, strName, DirectoryOperation.Open);
+                // the message names the path in its own encoding ([ruby-dev:45279])
+                throw RubyExceptions.WithPathInMessage(ToRubyException(ex, strName, DirectoryOperation.Open), dirname, strName);
             }
             self._dirName = dirname.Clone();
             self._pos = -2;
@@ -892,6 +893,11 @@ namespace IronRuby.Builtins {
             // rb_str_conv_enc leaves a string it cannot convert: _<U+1F60E>.erb under EUC-KR.
             var internalEncoding = context.DefaultInternalEncoding;
             if (internalEncoding != null && internalEncoding != name.Encoding) {
+                // nor one with a character CRuby's converter from the file system encoding leaves undefined: the bytes
+                // of "_\u{1F60E}.erb" read as Shift_JIS hold 0xF09F, which .NET's table has and CRuby's does not
+                if (HasUndefinedCharacter(name)) {
+                    return name;
+                }
                 string text = name.ConvertToString();
                 try {
                     internalEncoding.StrictEncoding.GetByteCount(text);
@@ -902,6 +908,36 @@ namespace IronRuby.Builtins {
             }
 
             return name;
+        }
+
+        private static bool HasUndefinedCharacter(MutableString/*!*/ name) {
+            RubyEncoding encoding = name.Encoding;
+            if (!UndefinedConversions.HasAny(encoding)) {
+                return false;
+            }
+            byte[] bytes = name.ToByteArray();
+            int i = 0;
+            while (i < bytes.Length) {
+                if (bytes[i] < 0x80) {
+                    i++;
+                    continue;
+                }
+                // the shortest valid character there, or the byte alone
+                int count = 1;
+                for (int c = 1; c <= Math.Min(4, bytes.Length - i); c++) {
+                    byte[] slice = new byte[c];
+                    Array.Copy(bytes, i, slice, 0, c);
+                    if (!MutableString.CreateBinary(slice, encoding).ContainsInvalidCharacters()) {
+                        count = c;
+                        break;
+                    }
+                }
+                if (UndefinedConversions.IsUndefined(encoding, bytes, i, count)) {
+                    return true;
+                }
+                i += count;
+            }
+            return false;
         }
 
         private object EnumerateEntries(RubyContext/*!*/ context, BlockParam block, object defaultResult) {

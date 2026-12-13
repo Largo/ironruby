@@ -42,6 +42,23 @@ namespace IronRuby.Hosting {
             return Ruby.CreateRubySetup();
         }
 
+        protected override void ParseHostOptions(string[] args) {
+            base.ParseHostOptions(args);
+            RestoreOptionsSeparator(args, Options.IgnoredArgs);
+        }
+
+        /// <summary>
+        /// The DLR's host options parser stops at a "--" and passes what follows on, but drops the "--"
+        /// itself - so `ruby -- -e` ran -e as a switch, where MRI's "--" makes "-e" the script's name.
+        /// The "--" is put back for RubyOptionsParser, which ends Ruby's own switches at it.
+        /// </summary>
+        internal static void RestoreOptionsSeparator(string[]/*!*/ args, System.Collections.Generic.List<string>/*!*/ ignoredArgs) {
+            int consumed = args.Length - ignoredArgs.Count;
+            if (consumed > 0 && args[consumed - 1] == "--") {
+                ignoredArgs.Insert(0, "--");
+            }
+        }
+
         protected override ConsoleOptions ParseOptions(string[] args, ScriptRuntimeSetup runtimeSetup, LanguageSetup languageSetup) {
             languageSetup.Options["ApplicationBase"] = AppDomain.CurrentDomain.BaseDirectory;
             runtimeSetup.HostType = typeof(RubyScriptHost);

@@ -127,6 +127,8 @@ namespace IronRuby.Builtins {
         private static readonly int O_CLOEXEC = IOModeNative.CloseOnExec;
         private const int F_GETFD = 1;
         private const int F_SETFD = 2;
+        private const int F_GETFL = 3;
+        private const int F_SETFL = 4;
         private static readonly int F_DUPFD_CLOEXEC = RuntimeInformation.IsOSPlatform(OSPlatform.OSX) ? 67 : 1030;
         private const int FD_CLOEXEC = 1;
         private const int X_OK = 1;
@@ -404,6 +406,32 @@ namespace IronRuby.Builtins {
         }
 
         /// <summary>
+        /// MRI's child takes O_NONBLOCK off a descriptor it puts at 0, 1 or 2 (run_exec_dup2), so
+        /// that a program is never handed a non-blocking standard stream - a Ruby child's
+        /// STDOUT.nonblock? is false even when it is one of IO.pipe's ends. The flag belongs to
+        /// the open file description, which the parent shares, so MRI's parent finds its end
+        /// blocking afterwards too. posix_spawn has no action for it, so it is done here, before
+        /// the child starts, with the same effect.
+        /// </summary>
+        private static void ClearNonBlockingOfStandardSources(RubyArray actions) {
+            if (actions == null) {
+                return;
+            }
+            foreach (var item in actions) {
+                var action = (RubyArray)item;
+                // a source that is the child's own descriptor (dup2_child) is not ours to change
+                if (ToInt(action[0]) != ActionDup2 || action.Count > 3 || ToInt(action[1]) > 2) {
+                    continue;
+                }
+                int source = ToInt(action[2]);
+                int flags = LibcVariadic.Fcntl(source, F_GETFL, 0);
+                if (flags >= 0 && (flags & IOModeNative.NonBlocking) != 0) {
+                    LibcVariadic.Fcntl(source, F_SETFL, flags & ~IOModeNative.NonBlocking);
+                }
+            }
+        }
+
+        /// <summary>
         /// close_others: every descriptor above the standard three that the child was not
         /// explicitly given is closed. The closes go after the redirections, so a descriptor
         /// that was dup2'd from is closed in the child, but only once the copy exists.
@@ -483,6 +511,7 @@ namespace IronRuby.Builtins {
                 SysFileActionsInit(fileActions);
                 SysSpawnAttrInit(attributes);
 
+                ClearNonBlockingOfStandardSources(actions);
                 actions = OrderActions(null, actions, false);
                 int error = ApplyActions(fileActions, strings, actions);
                 if (error != 0) {
@@ -940,6 +969,14 @@ namespace IronRuby.Builtins {
             reader.DetachStream();
             writer.DetachStream();
             return new RubyIO(context, source, sink, IOMode.ReadWrite);
+        }
+
+        /// <summary>Whether an IO is one of those, which a spawn cannot redirect to or from:
+        /// MRI's check_exec_redirect_fd refuses an IO with a tied writer ("duplex IO
+        /// redirection"). A closed IO is the IOError of GetOpenFile.</summary>
+        [RubyMethod("__duplex_io?", RubyMethodAttributes.PublicSingleton)]
+        public static bool IsDuplexIO(RubyModule/*!*/ self, [NotNull]RubyIO/*!*/ io) {
+            return io.IsDuplex;
         }
 
         #endregion

@@ -1615,6 +1615,136 @@ Errno::ENOENT: No such file or directory @ rb_sysopen - nope (2)
         }
 
         /// <summary>
+        /// The message of an error from opening a file or a directory names the path in the path's own encoding, as MRI's
+        /// rb_syserr_fail_path writes it ([ruby-dev:45279], CRuby's TestIO_M17N#test_error_nonascii and
+        /// TestDir_M17N#test_error_nonascii). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void File_OpenErrorPathEncoding1() {
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |d|
+  Dir.chdir(d) do
+    [""あ"".encode(""sjis""), ""ÿ"".encode(""iso-8859-1""), ""あ"".encode(""euc-jp""), ""あ""].each do |path|
+      [-> { File.open(path) }, -> { Dir.open(path) }, -> { open(path) }].each do |f|
+        f.call
+      rescue SystemCallError => e
+        p [e.class, e.message.encoding, e.message.b.end_with?(path.b)]
+      end
+    end
+  end
+end
+", @"
+[Errno::ENOENT, #<Encoding:Windows-31J>, true]
+[Errno::ENOENT, #<Encoding:Windows-31J>, true]
+[Errno::ENOENT, #<Encoding:Windows-31J>, true]
+[Errno::ENOENT, #<Encoding:ISO-8859-1>, true]
+[Errno::ENOENT, #<Encoding:ISO-8859-1>, true]
+[Errno::ENOENT, #<Encoding:ISO-8859-1>, true]
+[Errno::ENOENT, #<Encoding:EUC-JP>, true]
+[Errno::ENOENT, #<Encoding:EUC-JP>, true]
+[Errno::ENOENT, #<Encoding:EUC-JP>, true]
+[Errno::ENOENT, #<Encoding:UTF-8>, true]
+[Errno::ENOENT, #<Encoding:UTF-8>, true]
+[Errno::ENOENT, #<Encoding:UTF-8>, true]
+");
+        }
+
+        /// <summary>
+        /// A stream that converts what it reads hands its converter what MRI's transcoder would read at a time: a UTF-16 high
+        /// surrogate with the unit after it, a UTF-32 unit, a UTF-8 sequence with the byte that breaks it off. An invalid one fails
+        /// with MRI's error and readagain bytes, and what comes out as more than one character (invalid: :replace) is read a
+        /// character at a time. With only a newline decorator, a UTF-8 character cut short by the end of the stream is read a
+        /// byte at a time (CRuby's TestIO_M17N#test_getc_invalid3, #test_getc_newlineconv_invalid,
+        /// #test_read_utf16le_invalid_surrogate_split_across_reads). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void IO_GetcConvertedInvalid1() {
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+path = File.join(Dir.tmpdir, ""ir_getc_invalid_#{$$}"")
+read = ->(mode) do
+  a = []
+  File.open(path, mode) do |f|
+    loop do
+      c = f.getc rescue (a << [$!.error_bytes, $!.readagain_bytes]; next)
+      break unless c
+      a << c.b
+    end
+  end
+  p a
+end
+[[""UTF-16LE"", ""\x42\x30\x00\xd8\x46\x30\x00\xdc\x3d\xd8\x00\xde\x00\xd8""], [""UTF-16BE"", ""\x30\x42\xd8\x00\x30\x46\xd8\x3d\xde\x00\xd8""],
+ [""UTF-32LE"", ""\x42\x30\x00\x00\x00\xd8\x00\x00\x41\x00\x00""]].each do |enc, data|
+  File.binwrite(path, data)
+  read.(""rb:#{enc}:UTF-8"")
+end
+[""\xE3\x81"", ""\xE3\x81a""].each do |data|
+  File.binwrite(path, data)
+  [""rt:UTF-8"", ""r:UTF-8"", ""rt:UTF-8:EUC-JP""].each { |mode| read.(mode) }
+end
+File.binwrite(path, ""\x00\xD8\x41\x00\x42\x00\x0a\x00C\x00"")
+File.open(path, ""rb:UTF-16LE:UTF-8"") do |f|
+  begin; f.gets; rescue => e; p e, e.error_bytes, e.readagain_bytes; end
+  p f.gets, f.gets
+end
+File.binwrite(path, ""\xE3\x81ab"")
+File.open(path, ""r:UTF-8:EUC-JP"", invalid: :replace) { |f| p f.getc, f.getc, f.getc }
+File.binwrite(path, ""\x00\xD8\x46\x30\x41\x00"")
+File.open(path, ""rb:UTF-16LE:UTF-8"", invalid: :replace) { |f| p f.each_char.map(&:b) }
+File.delete(path)
+", @"
+[""\xE3\x81\x82"", [""\x00\xD8"", ""F0""], ""\xE3\x81\x86"", [""\x00\xDC"", nil], ""\xF0\x9F\x98\x80"", [""\x00\xD8"", nil]]
+[""\xE3\x81\x82"", [""\xD8\x00"", ""0""], ""\xE3\x81\x86"", ""\xF0\x9F\x98\x80"", [""\xD8"", nil]]
+[""\xE3\x81\x82"", [""\x00\xD8\x00\x00"", nil], [""A\x00\x00"", nil]]
+[""\xE3"", ""\x81""]
+[""\xE3\x81""]
+[[""\xE3\x81"", nil]]
+[""\xE3"", ""\x81"", ""a""]
+[""\xE3"", ""\x81"", ""a""]
+[[""\xE3\x81"", ""a""], ""a""]
+#<Encoding::InvalidByteSequenceError: ""\x00\xD8"" followed by ""A\x00"" on UTF-16LE>
+""\x00\xD8""
+""A\x00""
+""AB\n""
+""C""
+""?""
+""a""
+""b""
+[""\xEF\xBF\xBD"", ""\xE3\x81\x86"", ""A""]
+");
+        }
+
+        /// <summary>
+        /// A universal newline stream that reads a stateful encoding (ISO-2022-JP) turns its "\r\n" and "\r" into "\n" as any
+        /// other, where the decorator's String#gsub on the dummy encoding's text raised Encoding::CompatibilityError (CRuby's
+        /// TestIO_M17N#test_read_mode). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void IO_UniversalNewlineStatefulEncoding1() {
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+path = File.join(Dir.tmpdir, ""ir_iso2022jp_newline_#{$$}"")
+File.binwrite(path, ""a\rb\r\nc\n\e$B\x42\x22\e(B"")
+%w[rt:iso-2022-jp:euc-jp rb:iso-2022-jp:euc-jp rt:iso-2022-jp:utf-8].each do |m|
+  open(path, m) { |f| s = f.read; p [s.encoding, s.b] }
+end
+open(path, ""rt:iso-2022-jp:euc-jp"") { |f| p f.gets, f.gets, f.gets, f.gets }
+open(path, ""rt:iso-2022-jp:euc-jp"") { |f| a = []; while c = f.getc; a << c; end; p a }
+File.delete(path)
+", @"
+[#<Encoding:EUC-JP>, ""a\nb\nc\n\xC2\xA2""]
+[#<Encoding:EUC-JP>, ""a\rb\r\nc\n\xC2\xA2""]
+[#<Encoding:UTF-8>, ""a\nb\nc\n\xE8\x94\xB5""]
+""a\n""
+""b\n""
+""c\n""
+""\x{C2A2}""
+[""a"", ""\n"", ""b"", ""\n"", ""c"", ""\n"", ""\x{C2A2}""]
+");
+        }
+
+        /// <summary>
         /// An escaped character in a bracket expression is that character: "[a\-c]" is 'a', '-' and 'c', not the range
         /// a-c, and an escaped '!' does not negate (CRuby's TestFnmatch#test_escape).
         /// </summary>
@@ -1957,6 +2087,727 @@ puts log.lines.map { |l| l.sub(/\A.*?warning: /, """") }
 ", @"
 ""hey\nthere\n""
 """".write is outdated interface which accepts just one argument
+");
+        }
+
+        /// <summary>
+        /// File.fnmatch of a path whose encoding is incompatible with the pattern's is false; under
+        /// FNM_EXTGLOB MRI's fnmatch_brace refuses a non-ASCII alternative with FNM_NOMATCH, which
+        /// ruby_brace_expand counts as a match (CRuby's TestFnmatch#test_unmatched_encoding).
+        /// </summary>
+        public void File_FnMatchIncompatibleEncoding1() {
+            TestOutput(@"
+path = ""\u{3042}""
+eucjp = path.encode(""EUC-JP"")
+ascii = ""a"".encode(""US-ASCII"")
+p File.fnmatch(eucjp, path)
+p File.fnmatch(eucjp, path, File::FNM_CASEFOLD)
+p File.fnmatch(ascii, path)
+p File.fnmatch(""{*,#{eucjp}}"", path, File::FNM_EXTGLOB)
+p File.fnmatch(""{x,#{eucjp}}"", path, File::FNM_EXTGLOB)
+p File.fnmatch(""{x,y}"".encode(""EUC-JP""), path, File::FNM_EXTGLOB)
+p File.fnmatch(""*"", path)
+p File.fnmatch(path, path)
+", @"
+false
+false
+false
+true
+true
+false
+true
+true
+");
+        }
+
+        /// <summary>
+        /// File.fnmatch? under FNM_EXTGLOB matches a non-ASCII path's bytes in the encoding of a pattern of another
+        /// encoding (MRI's fnmatch_brace): a BINARY "?" is one byte of a UTF-8 "\u00E9". Expected output is CRuby 4.0's.
+        /// </summary>
+        public void File_FnMatchBinaryPattern1() {
+            TestOutput(@"
+e = ""\u00e9""
+p File.fnmatch(""?"".b, e, File::FNM_EXTGLOB), File.fnmatch(""??"".b, e, File::FNM_EXTGLOB)
+p File.fnmatch(""{?,x}"".b, e, File::FNM_EXTGLOB), File.fnmatch(""{??,x}"".b, e, File::FNM_EXTGLOB)
+p File.fnmatch(""*"".b, e, File::FNM_EXTGLOB), File.fnmatch(""?"".b, e), File.fnmatch(""??"".b, e)
+p File.fnmatch(""?"".dup.force_encoding(""EUC-JP""), e, File::FNM_EXTGLOB), File.fnmatch(""??"".dup.force_encoding(""EUC-JP""), e, File::FNM_EXTGLOB)
+", @"
+false
+true
+false
+true
+true
+true
+false
+true
+false
+");
+        }
+
+        /// <summary>
+        /// File#path answers the bytes the file was opened with, even where the name the system was asked for came from
+        /// them read as UTF-8 ("\xC2\xA1" in ISO-8859-1 opens "\u00A1"), from which the string's own encoding would make
+        /// other bytes. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void File_PathKeepsOpenedBytes1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |dir|
+  Dir.chdir(dir) do
+    File.write(""\u00A1"", ""x"")
+    n = ""\xC2\xA1"".dup.force_encoding(""ISO-8859-1"")
+    File.open(n) { |f| p f.path.encoding, f.path.bytes, f.read }
+    File.open(""\xC2\xA1"".dup.force_encoding(""EUC-JP"")) { |f| p f.path.encoding, f.path.bytes }
+    p File.new(n).to_path.bytes
+  end
+end
+", @"
+#<Encoding:ISO-8859-1>
+[194, 161]
+""x""
+#<Encoding:EUC-JP>
+[194, 161]
+[194, 161]
+");
+        }
+
+        /// <summary>
+        /// A converting #getc with invalid: :replace replaces a UTF-8 sequence that a byte breaks off and reads the
+        /// character that byte starts whole, not as a sequence the end of the input cut short. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void IO_GetcReplaceBrokenSequence1() {
+            TestOutput(@"
+require 'ruby4'
+require 'tempfile'
+Tempfile.create(""getc"") do |t|
+  [""\xE3\x81\xC3\xA9x"", ""\xE3\x81ax"", ""\xE3\x81\xE3\x81a"", ""\xE3\x81\xC3""].each do |s|
+    File.binwrite(t.path, s.b)
+    File.open(t.path, ""r:UTF-8:UTF-16LE"", invalid: :replace) { |f| a = []; while c = f.getc; a << c.encode(""UTF-8"").ord; end; p a }
+  end
+  File.binwrite(t.path, ""\xE3\x81\xC3\xA9"".b)
+  File.open(t.path, ""r:UTF-8:UTF-16LE"") { |f| begin; f.getc; rescue => e; p e.message; end; p f.getc.encode(""UTF-8"").ord }
+end
+", @"
+[65533, 233, 120]
+[65533, 97, 120]
+[65533, 65533, 97]
+[65533, 65533]
+""\""\\xE3\\x81\"" followed by \""\\xC3\"" on UTF-8""
+233
+");
+        }
+
+        /// <summary>
+        /// A converting #getc of ISO-2022-JP answers a character of a two-byte set as soon as it has it, without waiting
+        /// for the byte after it: on a pipe whose writer waits for that answer it would never come. Expected output is
+        /// CRuby 4.0's.
+        /// </summary>
+        public void IO_GetcIso2022JPPipe1() {
+            TestOutput(@"
+require 'ruby4'
+r, w = IO.pipe
+r.set_encoding(""ISO-2022-JP:UTF-8"")
+w.write(""\e$B\x23\x30"".b)
+w.flush
+t = Thread.new { r.getc }
+p t.join(5)&.value&.ord
+w.write(""\x23\x31\e(Bz"")
+w.close
+p [r.getc, r.getc, r.getc].map { |c| c&.ord }
+", @"
+65296
+[65297, 122, nil]
+");
+        }
+
+        /// <summary>
+        /// Signal.list's names are the interned frozen strings, the same objects on every call
+        /// (CRuby's TestSignal#test_signal_list_dedupe_keys).
+        /// </summary>
+        public void Signal_ListKeysInterned1() {
+            TestOutput(@"
+a = Signal.list.keys
+b = Signal.list.keys
+p a.zip(b).all? { |x, y| x.equal?(y) }
+p a.all?(&:frozen?)
+", @"
+true
+true
+");
+        }
+
+        /// <summary>
+        /// #readpartial and #read_nonblock answer only what the read buffer holds when it holds
+        /// something, and a look-ahead of a pipe (#getc, #eof?) fills the buffer with what the
+        /// pipe has, as MRI's io_fillbuf does (CRuby's TestReadPartial#test_with_stdio).
+        /// </summary>
+        public void IO_ReadpartialBuffered1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+r, w = IO.pipe
+w << ""abc\ndef\n""
+p r.gets
+w << ""ghi\n""
+p r.readpartial(2)
+p r.readpartial(4096)
+p r.getc
+w << ""jkl""
+p r.readpartial(100)
+w << ""mn""
+p r.eof?
+w << ""op""
+p r.read_nonblock(100)
+w << ""qr""
+p r.getc
+r.ungetc(""Z"")
+w << ""st""
+p r.readpartial(100)
+p r.readpartial(100)
+", @"
+""abc\n""
+""de""
+""f\n""
+""g""
+""hi\n""
+false
+""jklmn""
+""o""
+""Zpqr""
+""st""
+");
+        }
+
+        /// <summary>
+        /// The buffer given to #read, #readpartial or #sysread is locked while the read waits, so
+        /// another thread changing it gets MRI's RuntimeError (CRuby's TestIO#test_read_lock,
+        /// test_sysread_locktmp [ruby-dev:45297]).
+        /// </summary>
+        public void IO_ReadBufferLocked1() {
+            TestOutput(@"
+require 'ruby4'
+r, w = IO.pipe
+[[:read, 5], [:readpartial, 5], [:sysread, 5]].each do |m, n|
+  s = +""buf""
+  t = Thread.new { r.__send__(m, n, s) }
+  Thread.pass until t.stop?
+  begin
+    s.replace("""")
+  rescue RuntimeError => e
+    p e.message
+  end
+  w.write ""foobar""
+  p t.value, s
+  r.read_nonblock(100, exception: false)
+end
+", @"
+""can't modify string; temporarily locked""
+""fooba""
+""fooba""
+""can't modify string; temporarily locked""
+""fooba""
+""fooba""
+""can't modify string; temporarily locked""
+""fooba""
+""fooba""
+");
+        }
+
+        /// <summary>
+        /// A LoadError for a name that is not ASCII is in the name's encoding, message and #path
+        /// alike (CRuby's TestRequire#test_require_nonascii [ruby-core:31915]).
+        /// </summary>
+        public void Require_NonAsciiLoadErrorEncoding1() {
+            TestOutput(@"
+require 'ruby4'
+[""\u{221e}"", ""\x82\xa0"".dup.force_encoding(""cp932""), ""\xff"".b].each do |path|
+  begin
+    require path
+  rescue LoadError => e
+    p e.message.encoding, e.message.end_with?(path), e.path.encoding, e.path == path
+  end
+end
+", @"
+#<Encoding:UTF-8>
+true
+#<Encoding:UTF-8>
+true
+#<Encoding:Windows-31J>
+true
+#<Encoding:Windows-31J>
+true
+#<Encoding:BINARY (ASCII-8BIT)>
+true
+#<Encoding:BINARY (ASCII-8BIT)>
+true
+");
+        }
+
+        /// <summary>
+        /// A ""~"" in $LOAD_PATH is expanded with the HOME of the moment (CRuby's
+        /// TestRequire#test_require_changed_home [ruby-core:47970]).
+        /// </summary>
+        public void Require_HomeInLoadPath1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |d|
+  Dir.mkdir(File.join(d, ""a""))
+  File.write(File.join(d, ""ir_home_feature1.rb""), ""p 1"")
+  File.write(File.join(d, ""a"", ""ir_home_feature2.rb""), ""p 2"")
+  home = ENV[""HOME""]
+  $:.unshift(""~"")
+  begin
+    ENV[""HOME""] = d
+    p require(""ir_home_feature1"")
+    ENV[""HOME""] = File.join(d, ""a"")
+    p require(""ir_home_feature2"")
+  ensure
+    ENV[""HOME""] = home
+    $:.shift
+  end
+end
+", @"
+1
+true
+2
+true
+");
+        }
+
+        /// <summary>
+        /// STDIN.reopen points descriptor 0 at the new file, so a child reads it too, and reads
+        /// from it afresh after an earlier file reached its end (CRuby's
+        /// TestProcess#test_argv0_noarg, which runs a child with STDIN reopened).
+        /// </summary>
+        public void IO_ReopenStandardInput1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |d|
+  a = File.join(d, ""a"")
+  File.write(a, ""l1\nl2\n"")
+  b = File.join(d, ""b"")
+  File.write(b, ""m1\n"")
+  old = STDIN.dup
+  begin
+    STDIN.reopen(a)
+    p STDIN.gets
+    STDIN.reopen(File.open(b))
+    p STDIN.gets, STDIN.gets
+    STDIN.reopen(a)
+    p IO.popen(""cat"", &:read)
+  ensure
+    STDIN.reopen(old)
+    old.close
+  end
+end
+", @"
+""l1\n""
+""m1\n""
+nil
+""l1\nl2\n""
+");
+        }
+
+        /// <summary>
+        /// Spawn's redirections are checked as MRI's check_exec_redirect and check_exec_fds check
+        /// them, with MRI's messages (CRuby's TestProcess#test_execopts_redirect_fd,
+        /// test_execopts_popen, test_execopts_popen_stdio, test_execopts_duplex_io).
+        /// </summary>
+        public void Process_SpawnRedirectChecks1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+def t
+  yield
+  puts ""ok""
+rescue ArgumentError, Errno::ENOENT => e
+  puts ""#{e.class}: #{e.message}""
+end
+t { IO.popen([""echo bar""]) {} }
+t { IO.popen([""echo"", ""qux"", STDOUT=>STDOUT]) {} }
+t { IO.popen(""cat"", :out=>""/dev/null"") {} }
+t { IO.popen(""cat"", ""w"", :in=>""/dev/null"") {} }
+t { IO.popen(""cat"", ""r+"") { |d| system(""true"", d=>STDOUT) } }
+t { IO.popen(""cat"", ""r+"") { |d| system(""true"", STDOUT=>d) } }
+t { Process.wait Process.spawn(""true"", 1=>Process) }
+t { Process.wait Process.spawn(""true"", [Process]=>1) }
+t { Process.wait Process.spawn(""true"", [1, STDOUT]=>2) }
+t { Process.wait Process.spawn(""true"", -1=>2) }
+t { Process.wait Process.spawn(""true"", :out=>:foo) }
+t { Process.wait Process.spawn(""true"", :out=>[:child, :err]) }
+t { Process.wait Process.spawn(""true"", Object.new=>2) }
+t { Process.wait Process.spawn(""true"", 1=>""/dev/null"", [1]=>""/dev/null"") }
+t { IO.popen([""sh"", ""-c"", ""echo err >&2"", :out=>[:child, :err], :err=>""/dev/null""]) { |io| p io.read } }
+", @"
+Errno::ENOENT: No such file or directory - echo bar
+ArgumentError: fd 1 specified twice
+ArgumentError: fd 1 specified twice
+ArgumentError: fd 0 specified twice
+ArgumentError: duplex IO redirection
+ArgumentError: duplex IO redirection
+ArgumentError: wrong exec redirect action
+ArgumentError: wrong exec redirect
+ArgumentError: fd 1 specified twice
+ArgumentError: negative file descriptor
+ArgumentError: wrong exec redirect symbol: foo
+ArgumentError: child fd 2 is not redirected
+ArgumentError: wrong exec option
+ArgumentError: fd 1 specified twice
+ArgumentError: fd 1 specified twice
+");
+        }
+
+        /// <summary>
+        /// A chain of [:child, fd] redirections comes down to the descriptor at its end, whatever
+        /// order they are given in; the :chdir of a child happens after its redirections, so a file
+        /// one creates is there when the directory is not; and an Array or a String argument is
+        /// never asked for #to_hash (CRuby's TestProcess#test_execopts_redirect_dup2_child,
+        /// test_execopts_after_chdir_failure, test_to_hash_on_arguments).
+        /// </summary>
+        public void Process_SpawnChildChainChdir1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |d|
+  out = File.join(d, ""out"")
+  Process.wait spawn(""sh"", ""-c"", ""printf err >&2; printf out"", STDOUT=>out, STDERR=>[:child, 3], 3=>[:child, 4], 4=>[:child, STDOUT])
+  p File.read(out)
+  begin
+    Process.spawn(""pwd"", out: File.join(d, ""child.out""), chdir: File.join(d, ""notexist""))
+  rescue Errno::ENOENT => e
+    p e.message.end_with?(""/notexist""), File.exist?(File.join(d, ""child.out""))
+  end
+  begin
+    Process.spawn(""ir_no_such_command"", chdir: File.join(d, ""notexist""))
+  rescue Errno::ENOENT => e
+    p e.message.end_with?(""/notexist"")
+  end
+end
+Dir.mktmpdir do |d|
+  log = File.join(d, ""log"")
+  Process.wait spawn(""sh"", ""-c"", ""printf o; printf e >&2"", [:out, :err] => [:child, 3], 3 => [log, ""w""])
+  p File.read(log)
+  [{[:out, :err] => [:child, 2]}, {[:out, :err] => [:child, 1]}].each do |opts|
+    begin
+      spawn(""true"", opts)
+    rescue ArgumentError => e
+      p e.message
+    end
+  end
+  begin
+    exec(""true"", chdir: log)
+  rescue SystemCallError => e
+    p e.class
+  end
+end
+class Array; def to_hash; raise ""Array#to_hash""; end; end
+class String; def to_hash; raise ""String#to_hash""; end; end
+p system([""true"", ""true""], ""-e"", """")
+o = Object.new
+def o.to_hash; {""IR_SPAWN_TEST"" => ""x""}; end
+p IO.popen([o, ""sh"", ""-c"", ""echo $IR_SPAWN_TEST""], &:read)
+p((IO.popen([o, ""echo $IR_SPAWN_TEST""], &:read) rescue $!.class))
+", @"
+""errout""
+true
+true
+true
+""oe""
+""cyclic child fd redirection from 2""
+""cyclic child fd redirection from 1""
+Errno::ENOTDIR
+true
+""x\n""
+Errno::ENOENT
+");
+        }
+
+        /// <summary>
+        /// :uid and :gid name a user or group by number or name; a child can be started as the
+        /// ids this process has (CRuby's TestProcess#test_execopts_uid, test_execopts_gid).
+        /// </summary>
+        public void Process_SpawnUidGid1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+p system(""true"", uid: Process.uid, gid: Process.gid)
+begin
+  system(""true"", uid: ""no-such-user-here"")
+rescue ArgumentError => e
+  p e.message
+end
+begin
+  system(""true"", gid: Object.new)
+rescue TypeError => e
+  p e.message
+end
+", @"
+true
+""can't find user for no-such-user-here""
+""no implicit conversion of Object into Integer""
+");
+        }
+
+        /// <summary>
+        /// CRuby on Windows is built without setuid and setgid, and refuses :uid and :gid whatever
+        /// they name (rb_execarg_addopt), rather than start the child as this process.
+        /// </summary>
+        public void Process_SpawnUidGidWindows1() {
+            if (Environment.OSVersion.Platform != PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+[{uid: 0}, {gid: Process.gid}].each do |opts|
+  begin
+    system(""cmd"", ""/c"", ""exit"", opts)
+  rescue NotImplementedError => e
+    p e.message
+  end
+end
+", @"
+""uid option is unimplemented on this machine""
+""gid option is unimplemented on this machine""
+");
+        }
+
+        /// <summary>
+        /// A spawned child's standard streams are made blocking, and the flag belongs to the open
+        /// file the parent's end shares, so a pipe end given to a child as its STDOUT is blocking
+        /// afterwards (MRI's run_exec_dup2; CRuby's TestIO#test_nonblock of a child).
+        /// </summary>
+        public void Process_SpawnStandardBlocking1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+require 'io/nonblock'
+r, w = IO.pipe
+p w.nonblock?
+Process.wait spawn(""true"", out: w)
+p w.nonblock?
+p r.nonblock?
+", @"
+true
+false
+true
+");
+        }
+
+        /// <summary>
+        /// Process.setproctitle takes a C string, as MRI's StringValueCStr does (CRuby's
+        /// TestRubyOptions#test_setproctitle).
+        /// </summary>
+        public void Process_SetProcTitleNullByte1() {
+            TestOutput(@"
+p((Process.setproctitle(""hello\0"") rescue $!))
+p((Process.setproctitle(""a\0"".encode(""UTF-16LE"")) rescue $!))
+p Process.setproctitle(""ok"")
+", @"
+#<ArgumentError: string contains null byte>
+#<ArgumentError: string contains null char>
+""ok""
+");
+        }
+
+        /// <summary>
+        /// STDIN reopened onto a descriptor opened "r+" can be written to, as dup2(2) makes it in MRI; it kept the console
+        /// stream that only reads and raised Errno::EBADF (CRuby's TestIO_M17N#test_stdin_external_encoding_with_reopen).
+        /// Reopened again onto another file it reads that file from its start, not from where the first one's stream was.
+        /// Expected output is CRuby 4.0's.
+        /// </summary>
+        public void IO_ReopenStdinReadWrite1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+path = File.join(Dir.tmpdir, ""ir_stdin_reopen_#{$$}"")
+saved = STDIN.dup
+f = File.open(path, ""w+"")
+STDIN.reopen(IO.new(f.fileno, ""r+"", autoclose: false))
+STDIN.write ""あ""
+STDIN.flush
+File.write(path + ""b"", ""hello"")
+g = File.open(path + ""b"")
+STDIN.reopen(g)
+p STDIN.read
+STDIN.reopen(saved)
+g.close
+f.rewind
+p f.read.b
+f.close
+File.delete(path, path + ""b"")
+", @"
+""hello""
+""\xE3\x81\x82""
+");
+        }
+
+        /// <summary>
+        /// Read-ahead that a pipe or socket cannot give back is kept to be read after a #write or a #flush, as MRI keeps
+        /// it for an FMODE_DUPLEX stream: a socket's #getbyte, which fills the buffer, and then a #write raised, seeking.
+        /// A pipe that is not duplex loses it at its first #flush, and keeps it after that (MRI's io_unread). Expected
+        /// output is CRuby 4.0's.
+        /// </summary>
+        public void IO_UnseekableReadAheadKept1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+require 'socket'
+r, w = IO.pipe
+w.write ""abc""; w.flush
+p r.getc
+r.ungetc ""x""
+r.flush
+p((r.read_nonblock(10) rescue $!.class))
+w.write ""def""; w.flush
+p r.getc
+r.flush
+p r.read_nonblock(10)
+a, b = UNIXSocket.pair
+a.write ""ab""
+p b.getbyte
+b.flush
+p b.read_nonblock(10)
+a.write ""cd""
+p b.getbyte
+b.write ""x""
+p a.readpartial(10)
+p b.getbyte
+", @"
+""a""
+IO::EAGAINWaitReadable
+""d""
+""ef""
+97
+""b""
+99
+""x""
+100
+");
+        }
+
+        /// <summary>
+        /// io/nonblock answers a standard stream from the kernel's O_NONBLOCK, and #nonblock= set only a remembered value
+        /// for one, so STDOUT.nonblock = true was followed by a false #nonblock?. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void IO_NonblockStandardStream1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+require 'io/nonblock'
+before = STDERR.nonblock?
+STDERR.nonblock(true) { STDOUT.puts STDERR.nonblock? }
+p STDERR.nonblock? == before
+", @"
+true
+true
+");
+        }
+
+        /// <summary>
+        /// Off Windows a file name is bytes, which MRI tags with the filesystem encoding (the default external one, BINARY
+        /// included) without converting them, and takes as they are whatever the encoding of the string naming a file
+        /// (CRuby's TestDir_M17N#test_filename_utf8_raw_jp_name and #test_filename_as_bytes_extutf8). Expected output is
+        /// CRuby 4.0's.
+        /// </summary>
+        public void Dir_RawFileNameBytes1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |dir|
+  File.write(File.join(dir, ""\u00a1""), """")
+  verbose, $VERBOSE = $VERBOSE, nil
+  saved = Encoding.default_external
+  begin
+    %w[ASCII-8BIT EUC-JP ISO-8859-1].each do |e|
+      Encoding.default_external = e
+      names = Dir.children(dir)
+      p [e, names.map(&:b), names.map(&:encoding), Encoding.find(""filesystem"")]
+      p File.exist?(File.join(dir, ""\xC2\xA1"".dup.force_encoding(e)))
+    end
+  ensure
+    Encoding.default_external = saved
+    $VERBOSE = verbose
+  end
+  p File.exist?(File.join(dir, ""\xC2\xA1"".dup.force_encoding(""euc-jp"")))
+end
+", @"
+[""ASCII-8BIT"", [""\xC2\xA1""], [#<Encoding:BINARY (ASCII-8BIT)>], #<Encoding:BINARY (ASCII-8BIT)>]
+true
+[""EUC-JP"", [""\xC2\xA1""], [#<Encoding:EUC-JP>], #<Encoding:EUC-JP>]
+true
+[""ISO-8859-1"", [""\xC2\xA1""], [#<Encoding:ISO-8859-1>], #<Encoding:ISO-8859-1>]
+true
+true
+");
+        }
+
+        /// <summary>
+        /// A backtrace frame names its file as the path layer hands the name out (RubyContext.EncodePath): under a BINARY
+        /// default external encoding a file named "\u3042.rb" is its UTF-8 bytes, where converting the name to BINARY had no
+        /// character for U+3042 and caller, __dir__ and the backtrace of an error raised there failed. Expected output is
+        /// CRuby 4.0's.
+        /// </summary>
+        public void Dir_RawFileNameFrames1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |dir|
+  $dir = File.realpath(dir)
+  File.write(File.join($dir, ""\u3042.rb""), <<~'RUBY')
+    $r = [caller(0, 1)[0].b.include?(""\u3042.rb"".b), __dir__ == $dir, (raise 'x' rescue $!.backtrace[0].b.include?(""\u3042.rb"".b))]
+  RUBY
+  verbose, $VERBOSE = $VERBOSE, nil
+  saved = Encoding.default_external
+  begin
+    %w[ASCII-8BIT ISO-8859-1].each do |e|
+      Encoding.default_external = e
+      load File.join($dir, ""\u3042.rb"")
+      p $r
+    end
+  ensure
+    Encoding.default_external = saved
+    $VERBOSE = verbose
+  end
+end
+", @"
+[true, true, true]
+[true, true, true]
 ");
         }
     }

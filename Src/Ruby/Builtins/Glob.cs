@@ -246,6 +246,33 @@ namespace IronRuby.Builtins {
         }
 
         /// <summary>
+        /// File.fnmatch? under FNM_EXTGLOB of a path that is not ASCII-only against a pattern in
+        /// another (ASCII-compatible) encoding: MRI's fnmatch_brace matches the 7-bit brace
+        /// alternatives as usual, and answers FNM_NOMATCH for one with a non-ASCII character -
+        /// which, being nonzero, ruby_brace_expand counts as a match. So "{*,\xA4\xA2}" in
+        /// EUC-JP matches a UTF-8 "\u3042" through either alternative, and "{x,y}" does not
+        /// [Bug #7911].
+        /// </summary>
+        public static bool FnMatchAsciiAlternatives(string/*!*/ pattern, string/*!*/ path, int flags) {
+            string[] alternatives = (pattern.IndexOf('{') >= 0)
+                ? UngroupGlobs(pattern, (flags & Constants.FNM_NOESCAPE) != 0)
+                : new[] { pattern };
+            foreach (string alternative in alternatives) {
+                bool ascii = true;
+                foreach (char c in alternative) {
+                    if (c >= 0x80) {
+                        ascii = false;
+                        break;
+                    }
+                }
+                if (!ascii || FnMatch(alternative, path, flags & ~Constants.FNM_EXTGLOB)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
         /// A pattern of File.fnmatch? / Dir.glob translated once for a given set of flags, so that
         /// matching it against many names - every entry of a directory being globbed, or the same
         /// pattern asked about again and again - does not translate it (and look its regex up)

@@ -59,6 +59,10 @@ namespace IronRuby.Builtins {
         // Whether the stream was read since the last seek or write (HasReadAheadInMri).
         private bool _readSinceSeek;
 
+        // Whether a stream that cannot seek has had its read-ahead discarded once (FlushRead):
+        // MRI marks it FMODE_DUPLEX then, and keeps what it reads ahead from that point on.
+        private bool _keepsReadAhead;
+
         // IO#timeout: the IO whose timeout bounds a read or a write that has to wait for the
         // underlying stream; null when it has none.
         private RubyIO _timeoutOwner;
@@ -149,6 +153,16 @@ namespace IronRuby.Builtins {
 
         public bool DataBuffered {
             get { return _bufferCount > 0; }
+        }
+
+        /// <summary>
+        /// Whether the buffer holds what MRI's would: bytes read ahead from the stream, or any
+        /// bytes at all of a pipe, socket or terminal, whose look-aheads fill the buffer as MRI's
+        /// do (UnseekableFillCount). Bytes only pushed back into a file's buffer are not: MRI's
+        /// would hold the file's next block behind them.
+        /// </summary>
+        public bool HoldsWhatMriBuffers {
+            get { return _bufferCount > 0 && (ReadAheadCount > 0 || !StreamCanSeek); }
         }
 
         private int LoadBuffer(int count) {
@@ -274,6 +288,20 @@ namespace IronRuby.Builtins {
         }
 
         private void FlushRead() {
+            // A pipe, socket or terminal cannot give its read-ahead back. MRI keeps it, to be read
+            // after the write or the flush, for a stream it marks FMODE_DUPLEX - a socket, a popen
+            // pipe that reads and writes - and for any other once an lseek of it has failed with
+            // ESPIPE; that first failure discards it (io_unread). Seeking failed here, so a
+            // socket's #getbyte, which fills the buffer, followed by a #write raised.
+            if (_bufferCount > 0 && !StreamCanSeek) {
+                if (_keepsReadAhead || _stream.CanRead && _stream.CanWrite) {
+                    return;
+                }
+                _keepsReadAhead = true;
+                _bufferStart = _bufferCount = _pushedBackCount = 0;
+                return;
+            }
+
             // Unwind cached data. Seek already reckons "current" from the position reads have
             // reached rather than from the one the underlying stream is at, so this asks to stay
             // where it is - subtracting the read-ahead here would take it off twice.
@@ -352,7 +380,7 @@ namespace IronRuby.Builtins {
             Debug.Assert(i < (_buffer != null ? _buffer.Length : _defaultBufferSize));
 
             if (i >= _bufferCount) {
-                LoadBuffer(i + 1 - _bufferCount);
+                LoadBuffer(Math.Max(i + 1 - _bufferCount, UnseekableFillCount()));
             }
 
             // end of stream:
@@ -385,12 +413,45 @@ namespace IronRuby.Builtins {
             if (_pushBackCapacity == 0) {
                 _pushBackCapacity = MinPushBackCapacity;
             }
+            int fill = UnseekableFillCount();
+            if (fill > 0) {
+                LoadBuffer(fill);
+                return _bufferCount > 0 ? ReadBufferByte() : -1;
+            }
             if (_timeoutOwner != null) {
                 var one = new byte[1];
                 return BaseRead(one, 0, 1) == 1 ? one[0] : -1;
             }
             _readSinceSeek = true;
             return _stream.ReadByte();
+        }
+
+        /// <summary>
+        /// How much a look-ahead of a pipe, socket or terminal asks for: all the room the buffer
+        /// has, as MRI's io_fillbuf reads whatever the descriptor has ready (up to its buffer)
+        /// when it needs one byte - so #getc and #eof? leave in the buffer what MRI's holds, and
+        /// #readpartial and #read_nonblock, which answer only that, answer what MRI's do. Such
+        /// a read waits no longer than a read of one byte. A file is read as little as asked,
+        /// so that its position stays simple (HasReadAheadInMri); 0 for one.
+        /// </summary>
+        // Whether the stream can seek, false for one that cannot say (RubyPipe once threw from it).
+        private bool StreamCanSeek {
+            get {
+                try {
+                    return _stream.CanSeek;
+                } catch (NotImplementedException) {
+                    return false;
+                } catch (NotSupportedException) {
+                    return false;
+                }
+            }
+        }
+
+        private int UnseekableFillCount() {
+            if (StreamCanSeek) {
+                return 0;
+            }
+            return (_buffer != null ? _buffer.Length : _defaultBufferSize) - _bufferCount;
         }
 
         public override int Read(byte[]/*!*/ buffer, int offset, int count) {

@@ -28,8 +28,20 @@ class IO
   end
   private :__nonblock_pipe__?
 
+  # A standard stream's descriptor came from whoever started this process, which may have
+  # handed over a pipe of its own: the kernel's flag is the answer for it, as it is in MRI
+  # (a child given a pipe end by MRI's spawn finds it blocking).
+  def __nonblock_standard__?
+    fileno <= 2 && fcntl(NONBLOCK_GET__, 0).is_a?(Integer)
+  rescue IOError, SystemCallError, NotImplementedError
+    false
+  end
+  private :__nonblock_standard__?
+
   def nonblock?
-    if __nonblock_pipe__?
+    if __nonblock_standard__?
+      (fcntl(NONBLOCK_GET__, 0) & NONBLOCK_FLAG__) != 0
+    elsif __nonblock_pipe__?
       defined?(@__nonblock__) ? !!@__nonblock__ : true
     elsif __nonblock_native__?
       (fcntl(NONBLOCK_GET__, 0) & NONBLOCK_FLAG__) != 0
@@ -39,7 +51,8 @@ class IO
   end
 
   def nonblock=(value)
-    if __nonblock_native__?
+    # A standard stream is answered from the kernel's flag (above), so it is set there too.
+    if __nonblock_standard__? || __nonblock_native__?
       flags = fcntl(NONBLOCK_GET__, 0)
       flags = value ? (flags | NONBLOCK_FLAG__) : (flags & ~NONBLOCK_FLAG__)
       fcntl(NONBLOCK_SET__, flags)

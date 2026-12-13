@@ -1513,6 +1513,22 @@ namespace IronRuby.Builtins {
                 lock (this) { _loadingThread = Thread.CurrentThread; }
             }
 
+            /// <summary>
+            /// Begins this thread's load unless another thread's is under way. Checking and
+            /// beginning apart let two threads both begin: the second took the autoload over from
+            /// a thread that was already running its file (BeginAutoloadsOf), and that thread then
+            /// waited for the second, which waited for the file [Bug #14742].
+            /// </summary>
+            public bool TryBeginLoad() {
+                lock (this) {
+                    if (_loadingThread != null && _loadingThread != Thread.CurrentThread) {
+                        return false;
+                    }
+                    _loadingThread = Thread.CurrentThread;
+                    return true;
+                }
+            }
+
             // What the loading thread assigned to the constant (and where) while the file ran. MRI
             // keeps such a value in the autoload until the file has finished: the loading thread
             // sees the constant, every other thread still sees the pending autoload - and waits for
@@ -1574,6 +1590,11 @@ namespace IronRuby.Builtins {
             public void EndLoad() {
                 RubyModule owner;
                 lock (this) {
+                    // The thread that required the file took the load over (BeginAutoloadsOf) and
+                    // has ended it, or is still running it: either way it is not this thread's.
+                    if (_loadingThread != Thread.CurrentThread) {
+                        return;
+                    }
                     owner = _pendingOwner;
                 }
 
@@ -2234,7 +2255,7 @@ namespace IronRuby.Builtins {
                 // than load the file twice or answer with a half-built constant. Only a real
                 // dereference waits: #const_defined? and #autoload? pass no autoload scope and have
                 // already answered above.
-                if (autoloaded.IsLoading) {
+                if (!autoloaded.TryBeginLoad()) {
                     using (Context.ClassHierarchyUnlocker()) {
                         autoloaded.WaitForLoad();
                     }
@@ -2252,7 +2273,6 @@ namespace IronRuby.Builtins {
                 // constant, and #defined? caches its answer per constant version -- so the version
                 // has to move or the cached answer from before the load is reused inside it.
                 bool loaded;
-                autoloaded.BeginLoad();
                 _context.EnterAutoload();
                 try {
                     loaded = autoloaded.Load(autoloadScope);
@@ -2270,9 +2290,20 @@ namespace IronRuby.Builtins {
                     _context.LeaveAutoload();
                 }
 
+                // Another thread's require of the file took the load over (BeginAutoloadsOf) and is
+                // still running it - a #require of main's that returned without waiting for it lets
+                // this thread get here first. What that thread assigns is published when it ends,
+                // into this very autoload, so removing it would lose the constant: wait for it.
+                ConstantStorage current;
+                if (autoloaded.IsLoading) {
+                    using (Context.ClassHierarchyUnlocker()) {
+                        autoloaded.WaitForLoad();
+                    }
+                    continue;
+                }
+
                 // The file is expected to have assigned the constant. If it did not, the pending
                 // autoload goes away and the constant is simply undefined.
-                ConstantStorage current;
                 if (owner.TryGetConstantNoAutoloadCheck(name, out current) && ReferenceEquals(current.Value, autoloaded)) {
                     object removed;
                     owner.TryRemoveConstantNoLock(name, out removed);
@@ -2285,6 +2316,11 @@ namespace IronRuby.Builtins {
                 }
 
                 if (!loaded) {
+                    // Another thread's require ran the file meanwhile and took this load over: the
+                    // constant it defined is there now.
+                    if (owner.TryGetConstantNoAutoloadCheck(name, out current) && !(current.Value is AutoloadedConstant)) {
+                        continue;
+                    }
                     return ConstantLookupResult.NotFound;
                 }
             }

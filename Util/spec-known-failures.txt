@@ -69,3 +69,9 @@ language Invoking a method raises TypeError if 'to_proc' doesn't return a Proc
 # A Thread#raise that arrives just as a thread resumes a fiber can land in the resuming thread
 # instead of the fiber.
 flaky core Mutex#lock does not raise deadlock if a fiber's attempt to lock was interrupted
+
+# Regexp.linear_time? answers as CRuby's match cache does (onig_check_linear_time): a capture
+# in a look-ahead and a subexpression call are not linear. linear_time_spec expects the answers
+# of a DFA engine from any engine but CRuby, and says those examples are not to be relied upon.
+core Regexp.linear_time? returns true for non-recursive subexpression call
+core Regexp.linear_time? returns true for positive lookahead with capture group
