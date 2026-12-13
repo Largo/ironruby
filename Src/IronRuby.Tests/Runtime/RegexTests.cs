@@ -2629,6 +2629,23 @@ p((""ok"".scrub(BasicObject.new) { ""?"" } rescue $!), (""ok"".scrub(n) { ""?"" 
 #<ArgumentError: both of block and replacement given>
 ");
         }
+
+        /// <summary>
+        /// Regexp.linear_time? answers as MRI's onig_check_linear_time does: a capture group inside a look-ahead or an
+        /// atomic group, a subexpression call, a conditional and the absent operator are not linear, besides back
+        /// references; a capture inside a look-behind is (CRuby's TestRegexp#test_linear_time_p). Expected output is
+        /// CRuby 4.0's.
+        /// </summary>
+        public void Regex_LinearTime1() {
+            TestOutput(@"
+p %w[a (a)\1 (?=(a)) (?!(a)) (?=a) (?<=(a)) (?>(a)) (?~a) (?<x>a)\g<x> (?=(?:a)) (a)(?(1)a|b) (?=(?<x>a)) [(]a (?=[(]a) (?=\(a) (?>a(?:b))(c)].map { |s| Regexp.linear_time?(s) }
+p Regexp.linear_time?(/(?=(a))/), Regexp.linear_time?(/(?<=(a))/)
+", @"
+[true, false, false, false, true, true, false, false, false, true, false, false, true, true, true, true]
+false
+true
+");
+        }
     }
 }
 

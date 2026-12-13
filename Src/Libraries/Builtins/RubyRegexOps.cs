@@ -713,9 +713,8 @@ namespace IronRuby.Builtins {
         }
 
         /// <summary>
-        /// Whether the pattern is free of the backtracking-only constructs (back references) that
-        /// can make matching take more than linear time. Everything else IronRuby compiles is
-        /// handled by a bounded automaton walk.
+        /// Whether MRI's matcher would match the pattern in linear time: whether it is free of the
+        /// constructs its match cache cannot handle (RubyRegex.IsLinearTime).
         /// </summary>
         [RubyMethod("linear_time?", RubyMethodAttributes.PublicSingleton)]
         public static bool IsLinearTime(RubyContext/*!*/ context, RubyClass/*!*/ self, [NotNull]RubyRegex/*!*/ regex, [Optional]object options,
@@ -725,7 +724,7 @@ namespace IronRuby.Builtins {
             if (options != Missing.Value && options != null) {
                 context.ReportWarning("flags ignored");
             }
-            return !RubyRegex.HasBackReference(regex.Pattern);
+            return RubyRegex.IsLinearTime(regex.Pattern);
         }
 
         [RubyMethod("linear_time?", RubyMethodAttributes.PublicSingleton)]
@@ -733,7 +732,7 @@ namespace IronRuby.Builtins {
             [Optional]object options, [Keywords, Optional]object keywords) {
 
             TakeTimeout(context, ref options, keywords);
-            return !RubyRegex.HasBackReference(pattern);
+            return RubyRegex.IsLinearTime(pattern);
         }
 
         [RubyMethod("last_match", RubyMethodAttributes.PublicSingleton)]

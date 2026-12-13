@@ -314,6 +314,7 @@ namespace IronRuby.Tests {
                 Regex_EscapedByteEncoding1,
                 Regex_EscapedByteEncoding2,
                 Regex_EscapedByteEncoding3,
+                Regex_LinearTime1,
                 
                 Scenario_RubyScopeParsing,
                 Scenario_RubyScopes1,
