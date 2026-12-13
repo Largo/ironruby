@@ -1818,11 +1818,19 @@ w.sync = false
 w.write ""foo""
 r.close
 [-> { w.flush }, -> { w.close }].each { |f| f.call rescue p $!.class }
+r, w = IO.pipe
+w.write_nonblock ""x""
+w.syswrite ""y""
+r.close
+w.flush
+w.close
+p :quiet
 ", @"
 Errno::EPIPE
 :closed
 Errno::EPIPE
 Errno::EPIPE
+:quiet
 ");
         }
 

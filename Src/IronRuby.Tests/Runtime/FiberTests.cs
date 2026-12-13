@@ -249,6 +249,9 @@ p((Thread::SizedQueue.new rescue $!))
 q=Thread::Queue.allocate
 p((q.send(:initialize, Object.new) rescue $!.class))
 p((q.push(1) rescue $!.message.sub(/0x\h+/, ""XX"")))
+q=Thread::Queue.allocate
+q.close
+p((q.push(1) rescue $!.class))
 ", @"
 [:push, TypeError, ""#<Thread::SizedQueue:XX> not initialized""]
 [:pop, TypeError, ""#<Thread::SizedQueue:XX> not initialized""]
@@ -271,6 +274,7 @@ p((q.push(1) rescue $!.message.sub(/0x\h+/, ""XX"")))
 #<ArgumentError: wrong number of arguments (given 0, expected 1)>
 TypeError
 ""#<Thread::Queue:XX> not initialized""
+ClosedQueueError
 ");
         }
 

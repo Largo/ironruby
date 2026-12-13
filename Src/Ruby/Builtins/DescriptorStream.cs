@@ -478,7 +478,8 @@ namespace IronRuby.Builtins {
             while (true) {
                 int written = (int)sys_write(_descriptor, chunk, (IntPtr)count);
                 if (written >= 0) {
-                    _wroteSinceFlush = true;
+                    // Not _wroteSinceFlush: MRI's syswrite and write_nonblock go around its write
+                    // buffer, so a later flush or close has nothing to report a gone reader for.
                     return written;
                 }
                 int error = Marshal.GetLastWin32Error();

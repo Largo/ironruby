@@ -3958,6 +3958,7 @@ class String
   # The check is the private one, so that a subclass's #replace is not reached before the arguments are.
   def append_as_bytes(*objects)
     __ir_require_unfrozen__
+    return self if objects.empty?
     objects.each do |o|
       unless ::Integer === o || ::String === o
         ::Kernel.raise(::TypeError, "wrong argument type #{o.class} (expected String or Integer)")

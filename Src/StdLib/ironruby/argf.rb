@@ -177,7 +177,7 @@ ARGF_CLASS = Class.new do
         raise ::RangeError, "float #{text} out of range of integer"
       end
       n = value.truncate
-    elsif value.nil?
+    elsif ::NilClass === value
       raise ::TypeError, "no implicit conversion from nil to integer"
     else
       unless __ir_responds_to__(value, :to_int)

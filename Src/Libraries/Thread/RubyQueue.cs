@@ -283,6 +283,9 @@ namespace IronRuby.StandardLibrary.Threading {
         [RubyMethod("push")]
         [RubyMethod("<<")]
         public static RubyQueue/*!*/ Enqueue(RubyContext/*!*/ context, RubyQueue/*!*/ self, object value) {
+            // MRI checks for a closed queue first: #close works on a queue no #initialize set up,
+            // and a push to it then raises ClosedQueueError, not "not initialized".
+            self.CheckOpen();
             self.RequireInitialized(context);
             self.Enqueue(value);
             return self;

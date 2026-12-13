@@ -12992,7 +12992,7 @@ Dir.mktmpdir do |d|
   $stderr = log
   p c.gets
   $stderr = STDERR
-  p log.scan(/Can't rename (\S+) to (\S+): [^,]+, skipping file/).map { |x, y| [File.basename(x), y == x + ""/\\:""] }
+  p log.scan(/Can't rename (.+?) to (.+?): [^,\n]+, skipping file/).map { |x, y| [File.basename(x), y == x + ""/\\:""] }
 end
 ", @"
 [true, true]
@@ -13034,6 +13034,11 @@ Dir.mktmpdir do |d|
   def o.to_int = 5
   a.lineno = o
   p a.lineno
+  begin
+    a.lineno = BasicObject.new
+  rescue TypeError => e
+    p e.message
+  end
   ARGF.lineno = 3.9
   p [ARGF.lineno, $.]
   begin
@@ -13050,6 +13055,7 @@ end
 2
 [3, 1]
 5
+""no implicit conversion of BasicObject into Integer""
 [3, 3]
 ""no implicit conversion from nil to integer""
 [3, 3]

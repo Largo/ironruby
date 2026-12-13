@@ -280,6 +280,11 @@ namespace IronRuby.Builtins {
                         }
                     }
                     int written = WriteFileOnce(buffer.Slice(0, chunk), true);
+                    if (written > 0) {
+                        // Only here, not in WriteOnce: MRI's syswrite and write_nonblock go around
+                        // its write buffer, so a later flush has nothing to report a gone reader for.
+                        _wroteSinceFlush = true;
+                    }
                     buffer = buffer.Slice(written);
                 }
             }
@@ -460,9 +465,6 @@ namespace IronRuby.Builtins {
                 }
 
                 if (ok) {
-                    if (written > 0) {
-                        _wroteSinceFlush = true;
-                    }
                     return written;
                 }
                 if (error == ERROR_NO_DATA || error == ERROR_BROKEN_PIPE) {
@@ -494,12 +496,13 @@ namespace IronRuby.Builtins {
         /// </summary>
         public override void Flush() {
             if (_wroteSinceFlush && !_closed) {
-                _wroteSinceFlush = false;
                 bool readerGone;
                 GetWriteRoom(SafeFileHandle, out readerGone);
                 if (readerGone) {
+                    // the flag stays set, so the close after this flush reports EPIPE too, as DescriptorStream does
                     throw new IOException("write failed", DescriptorStream.EPIPE);
                 }
+                _wroteSinceFlush = false;
             }
         }
 
