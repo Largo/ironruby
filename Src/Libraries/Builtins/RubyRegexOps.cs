@@ -720,6 +720,7 @@ namespace IronRuby.Builtins {
         public static bool IsLinearTime(RubyContext/*!*/ context, RubyClass/*!*/ self, [NotNull]RubyRegex/*!*/ regex, [Optional]object options,
             [Keywords, Optional]object keywords) {
 
+            RequireInitialized(regex);
             TakeTimeout(context, ref options, keywords);
             if (options != Missing.Value && options != null) {
                 context.ReportWarning("flags ignored");
