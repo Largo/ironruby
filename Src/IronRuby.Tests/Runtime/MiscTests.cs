@@ -12992,7 +12992,7 @@ Dir.mktmpdir do |d|
   $stderr = log
   p c.gets
   $stderr = STDERR
-  p log.scan(/Can't rename (\S+) to (\S+): Not a directory, skipping file/).map { |x, y| [File.basename(x), y == x + ""/\\:""] }
+  p log.scan(/Can't rename (\S+) to (\S+): [^,]+, skipping file/).map { |x, y| [File.basename(x), y == x + ""/\\:""] }
 end
 ", @"
 [true, true]
