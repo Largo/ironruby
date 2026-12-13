@@ -155,6 +155,9 @@ namespace IronRuby.Tests {
                 MethodCallCaching_MethodMissing5,
                 LibraryDispatcherBudget1,
                 LibraryDispatcherBudget2,
+                LibraryDispatcherSpent1,
+                LibraryDispatcherSpent2,
+                LibraryDispatcherSpent3,
                 LibraryMethodNilBlock1,
                 CoerceRespondTo1,
 
