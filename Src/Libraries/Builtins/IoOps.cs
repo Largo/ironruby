@@ -2760,7 +2760,9 @@ namespace IronRuby.Builtins {
             // A byte limit counts the bytes of the converted text, too: "r:iso-8859-1:utf-8" with a
             // limit of 2 reads one "é", which is two bytes once converted, not the two "é"s two
             // bytes of the file hold; a UTF-32LE internal encoding makes every character four.
-            converted = self.HasPendingChars || (self.Enc2 != null && (self.Enc2.MinBytesPerChar > 1 || limit >= 0));
+            // A stateful external encoding (ISO-2022-JP) too: a separator is looked for in the converted text, where a byte
+            // of a shifted character (0x30 of "\e$B\x23\x30") is no "0".
+            converted = self.HasPendingChars || (self.Enc2 != null && (self.Enc2.MinBytesPerChar > 1 || self.Enc2.IsDummy || limit >= 0));
             if (converted) {
                 return ReadLineFromPendingChars(transcode, universal, self, separator, limit);
             }
@@ -3135,21 +3137,24 @@ namespace IronRuby.Builtins {
             }
 
             RubyEncoding encoding = GetExternalEncoding(self) ?? self.Context.DefaultExternalEncoding;
-            // A universal newline stream reads "\r\n" as one "\n", not two characters.
-            if (first == '\r' && encoding.IsAsciiIdentity && IsUniversalNewline(universal, self)
+            // A universal newline stream reads "\r\n" as one "\n", not two characters; ISO-2022-JP spells them in ASCII too.
+            if (first == '\r' && (encoding.IsAsciiIdentity || IsIso2022JP(encoding)) && IsUniversalNewline(universal, self)
                 && self.PeekByteNormalizeEoln() == '\n') {
                 first = self.ReadByteNormalizeEoln();
             }
             bool converting = self.Enc2 != null || self.ConversionOptions != null;
             MutableString c = converting ? ReadConvertedUnit(self, (byte)first, encoding) : ReadCharacter(self, (byte)first, encoding);
+            if (c == null) {
+                return null;
+            }
             // In a wide encoding the "\r" and the "\n" are characters to compare, not bytes.
             if (encoding.MinBytesPerChar > 1 && IsUniversalNewline(universal, self) && IsCharacter(c, encoding, "\r")) {
                 int next = self.ReadByteNormalizeEoln();
                 if (next != -1) {
                     MutableString following = converting ? ReadConvertedUnit(self, (byte)next, encoding) : ReadCharacter(self, (byte)next, encoding);
-                    if (IsCharacter(following, encoding, "\n")) {
+                    if (following != null && IsCharacter(following, encoding, "\n")) {
                         c = following;
-                    } else {
+                    } else if (following != null) {
                         byte[] bytes = following.ToByteArray();
                         PushBack(self, bytes, 0, bytes.Length);
                     }
@@ -3260,7 +3265,10 @@ namespace IronRuby.Builtins {
         /// ("\x00\xD8" followed by "A\x00"), as MRI's does. A unit cut short by the end of the stream is incomplete. Other
         /// encodings are read a character at a time (ReadCharacter).
         /// </summary>
-        private static MutableString/*!*/ ReadConvertedUnit(RubyIO/*!*/ self, byte first, RubyEncoding/*!*/ encoding) {
+        private static MutableString ReadConvertedUnit(RubyIO/*!*/ self, byte first, RubyEncoding/*!*/ encoding) {
+            if (IsIso2022JP(encoding)) {
+                return ReadIso2022JPUnit(self, first, encoding);
+            }
             int unit;
             bool bigEndian;
             switch (encoding.CodePage) {
@@ -3308,6 +3316,63 @@ namespace IronRuby.Builtins {
                 }
             }
             return MutableString.CreateBinary(Slice(bytes, count), encoding);
+        }
+
+        /// <summary>
+        /// One character of ISO-2022-JP, a stateful encoding, for a stream that converts it: the escape sequences before it,
+        /// and the one that designated its character set when that is not ASCII, so that it converts by itself
+        /// ("\e$B\x23\x30"). The designation is put back in front of the bytes that follow, so that what reads them next -
+        /// another #getc, #read, #ungetc's character buffer - reads them in the right set, as MRI's converter keeps its
+        /// state. Null when only escape sequences are left before the end of the stream.
+        /// </summary>
+        private static MutableString ReadIso2022JPUnit(RubyIO/*!*/ self, byte first, RubyEncoding/*!*/ encoding) {
+            var unit = new List<byte>();
+            byte[] designation = null;
+            int b = first;
+            while (b == 0x1B) {
+                var escape = new List<byte> { 0x1B };
+                int b1 = self.ReadByteNormalizeEoln();
+                int b2 = (b1 == '(' || b1 == '$') ? self.ReadByteNormalizeEoln() : -1;
+                if (b1 != -1) { escape.Add((byte)b1); }
+                if (b2 != -1) { escape.Add((byte)b2); }
+                bool known = (b1 == '(' && (b2 == 'B' || b2 == 'J')) || (b1 == '$' && (b2 == '@' || b2 == 'B'));
+                if (!known) {
+                    // not a designation ISO-2022-JP has: the converter reports it
+                    unit.AddRange(escape);
+                    return MutableString.CreateBinary(unit.ToArray(), encoding);
+                }
+                designation = (b1 == '(' && b2 == 'B') ? null : escape.ToArray();
+                unit.Clear();
+                if (designation != null) {
+                    unit.AddRange(designation);
+                }
+                b = self.ReadByteNormalizeEoln();
+                if (b == -1) {
+                    return null;
+                }
+            }
+            unit.Add((byte)b);
+            bool doubleByte = designation != null && designation[1] == '$';
+            if (doubleByte && b >= 0x21 && b <= 0x7E) {
+                int second = self.ReadByteNormalizeEoln();
+                if (second != -1) {
+                    unit.Add((byte)second);
+                }
+            }
+            if (designation != null) {
+                int next = self.ReadByteNormalizeEoln();
+                if (next != -1) {
+                    self.PushBack((byte)next);
+                    if (next != 0x1B) {
+                        PushBack(self, designation, 0, designation.Length);
+                    }
+                }
+            }
+            return MutableString.CreateBinary(unit.ToArray(), encoding);
+        }
+
+        private static bool IsIso2022JP(RubyEncoding/*!*/ encoding) {
+            return encoding.CodePage == 50220 && encoding.Name == "ISO-2022-JP";
         }
 
         private static byte[]/*!*/ Slice(byte[]/*!*/ bytes, int count) {

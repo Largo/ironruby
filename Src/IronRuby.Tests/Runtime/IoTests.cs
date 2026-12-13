@@ -1716,6 +1716,35 @@ File.delete(path)
         }
 
         /// <summary>
+        /// A universal newline stream that reads a stateful encoding (ISO-2022-JP) turns its "\r\n" and "\r" into "\n" as any
+        /// other, where the decorator's String#gsub on the dummy encoding's text raised Encoding::CompatibilityError (CRuby's
+        /// TestIO_M17N#test_read_mode). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void IO_UniversalNewlineStatefulEncoding1() {
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+path = File.join(Dir.tmpdir, ""ir_iso2022jp_newline_#{$$}"")
+File.binwrite(path, ""a\rb\r\nc\n\e$B\x42\x22\e(B"")
+%w[rt:iso-2022-jp:euc-jp rb:iso-2022-jp:euc-jp rt:iso-2022-jp:utf-8].each do |m|
+  open(path, m) { |f| s = f.read; p [s.encoding, s.b] }
+end
+open(path, ""rt:iso-2022-jp:euc-jp"") { |f| p f.gets, f.gets, f.gets, f.gets }
+open(path, ""rt:iso-2022-jp:euc-jp"") { |f| a = []; while c = f.getc; a << c; end; p a }
+File.delete(path)
+", @"
+[#<Encoding:EUC-JP>, ""a\nb\nc\n\xC2\xA2""]
+[#<Encoding:EUC-JP>, ""a\rb\r\nc\n\xC2\xA2""]
+[#<Encoding:UTF-8>, ""a\nb\nc\n\xE8\x94\xB5""]
+""a\n""
+""b\n""
+""c\n""
+""\x{C2A2}""
+[""a"", ""\n"", ""b"", ""\n"", ""c"", ""\n"", ""\x{C2A2}""]
+");
+        }
+
+        /// <summary>
         /// An escaped character in a bracket expression is that character: "[a\-c]" is 'a', '-' and 'c', not the range
         /// a-c, and an escaped '!' does not negate (CRuby's TestFnmatch#test_escape).
         /// </summary>

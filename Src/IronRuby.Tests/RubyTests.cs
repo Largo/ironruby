@@ -1838,6 +1838,7 @@ namespace IronRuby.Tests {
                 File_OpenErrorMessages1,
                 File_OpenErrorPathEncoding1,
                 IO_GetcConvertedInvalid1,
+                IO_UniversalNewlineStatefulEncoding1,
                 Array_Cycle1,
                 Range_Recursive1,
                 Range_PercentStep1,
