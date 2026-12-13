@@ -2426,6 +2426,17 @@ AWFY rows above 1.1 of CRuby: Permute 1.25, Havlak 1.21 (gaps 4 and 25).
   in both orders. Next levers: `CallInstruction` without a generic type per signature (9-16 ms
   on 4bae83f3); the typed/untyped duplicate rules (6-16 ms); the remaining 172 / 196 ordinary
   rule binds of `gem list` / irb (67 ms), most of them run 3-31 times.
+  Re-measured on its merge with master f160a2ff (2026-12-13, net10.0, R2R host, 4 CPUs): the hot rules
+  are 3 / 68 / 59 of `-e 1` / `gem list` / irb (`IR_SPENT_DISPATCHER=0`, 0.9 / 14.7 / 14.3 ms) and
+  answered as `rule-bg` 4 / 69 / 61 in 0.9 / 9.2 / 8.5 ms; binds 2,868 -> 2,811 and 2,969 -> 2,917. Bind
+  inclusive, 10 alternating runs, median, master / branch / branch with `=0`: 92.2 / 94.1 / 93.8,
+  168.1 / 162.1 / 169.2, 183.8 / 177.0 / 182.7 ms. Wall, 20 alternating, median: `-e 1` 341 -> 344,
+  `gem --version` 423 -> 418, `gem list` 719 -> 693, `require "irb"` 737 -> 728, irb 1+1 798 -> 807 (best
+  761 -> 733). Gate: IronRuby.Tests PASSED on both (1,856 / 1,854 tests); spec/language 2,935 examples,
+  the one known error on both; gate-matrices --all with `off` and `hold`: hot-shapes-matrix CRuby's in
+  all eight modes, the only DIFF string-race-matrix (gap 39's no-GVL String race: 80-83 wrong rows on master
+  alone too, in every mode); AWFY geomean new/base 1.003 and 0.995 across the two orders, no line 5%
+  slower in both; micro-table no line 5% slower in both orders.
 - **perf/nbody, round 24's review (2026-12-12, on 14e33a08) - CodeRabbit's findings on rounds 17+8 to 17+10.**
   - NonLeafCalls read SelfSites from another file of the partial class JitCompiler. The order of static initializers
     across a partial class's files is not defined by C#, so the switch could have been read as off. It worked only
