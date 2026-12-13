@@ -51,7 +51,8 @@ class IO
   end
 
   def nonblock=(value)
-    if __nonblock_native__?
+    # A standard stream is answered from the kernel's flag (above), so it is set there too.
+    if __nonblock_standard__? || __nonblock_native__?
       flags = fcntl(NONBLOCK_GET__, 0)
       flags = value ? (flags | NONBLOCK_FLAG__) : (flags & ~NONBLOCK_FLAG__)
       fcntl(NONBLOCK_SET__, flags)

@@ -2647,6 +2647,26 @@ IO::EAGAINWaitReadable
         }
 
         /// <summary>
+        /// io/nonblock answers a standard stream from the kernel's O_NONBLOCK, and #nonblock= set only a remembered value
+        /// for one, so STDOUT.nonblock = true was followed by a false #nonblock?. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void IO_NonblockStandardStream1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+require 'io/nonblock'
+before = STDERR.nonblock?
+STDERR.nonblock(true) { STDOUT.puts STDERR.nonblock? }
+p STDERR.nonblock? == before
+", @"
+true
+true
+");
+        }
+
+        /// <summary>
         /// Off Windows a file name is bytes, which MRI tags with the filesystem encoding (the default external one, BINARY
         /// included) without converting them, and takes as they are whatever the encoding of the string naming a file
         /// (CRuby's TestDir_M17N#test_filename_utf8_raw_jp_name and #test_filename_as_bytes_extutf8). Expected output is

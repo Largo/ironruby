@@ -1865,6 +1865,7 @@ namespace IronRuby.Tests {
                 IO_ReopenStdinReadWrite1,
                 IO_ReopenSeekedDup1,
                 IO_UnseekableReadAheadKept1,
+                IO_NonblockStandardStream1,
                 Array_Cycle1,
                 Range_Recursive1,
                 Range_PercentStep1,
