@@ -1664,6 +1664,9 @@ p catch(:tag) { t(""/caf\u00e9[/"") } == ""premature end of char-class: /caf\u00
 # in US-ASCII source a string with a byte above 0x7F is binary, and so is the regexp: no error
 p eval((+'/[#{""\x80""}]/').force_encoding('US-ASCII')).encoding
 p eval((+'/a#{""\xcd""}b/').force_encoding('US-ASCII')).source.bytes
+# folded text is read in its own encoding: a UTF-8 string makes a UTF-8 regexp in EUC-JP source
+p eval((+'/#{""\u3042""}/').force_encoding('EUC-JP')).encoding
+p eval((+'/a#{""\u3042""}/').force_encoding('EUC-JP')).source == ""a\u3042""
 ", @"
 premature end of char-class: /[/
 premature end of char-class: /a[/
@@ -1672,6 +1675,8 @@ invalid multibyte character: /\xCD/
 true
 #<Encoding:BINARY (ASCII-8BIT)>
 [97, 205, 98]
+#<Encoding:UTF-8>
+true
 ");
         }
 

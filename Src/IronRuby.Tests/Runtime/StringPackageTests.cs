@@ -29,6 +29,8 @@ namespace IronRuby.Tests {
   [""\\x{D801}"", ""a\\x{110000}"", ""[\\x{DC00}]""].each do |src|
     begin; Regexp.new(src.encode(enc)); rescue RegexpError => e; p e.class; end
   end
+  p Regexp.new('(?#\)\x{110000})a'.encode(enc)).match?(""xa"".encode(enc))
+  p Regexp.new(""# \\x{110000}\na"".encode(enc), Regexp::EXTENDED).match?(""xa"".encode(enc))
 end
 $VERBOSE = nil
 re = Regexp.new('(?:[](?#\x{7FFFFFFF})])')
@@ -48,6 +50,8 @@ true
 RegexpError
 RegexpError
 RegexpError
+true
+true
 #<Encoding:UTF-32BE>
 true
 true
@@ -56,6 +60,8 @@ true
 RegexpError
 RegexpError
 RegexpError
+true
+true
 ""(?-mix:[](?#\\x{7FFFFFFF})])""
 ""(?:[](?#\\x{7FFFFFFF})])""
 1
@@ -185,6 +191,7 @@ p s.scan(Regexp.new(""b.."", Regexp::NOENCODING))
 e = s.encode(""EUC-JP"")
 p [pat =~ e, pat =~ s, pat =~ s, pat =~ e]
 p [pat =~ ""bar"", pat =~ e, pat =~ ""b\xff"".b, pat =~ e]
+s.scan(Regexp.new(""b.."", Regexp::NOENCODING)) { |m| p m }
 ", @"
 historical binary regexp match /.../n against UTF-8 string
 3
@@ -201,7 +208,10 @@ historical binary regexp match /.../n against EUC-JP string
 historical binary regexp match /.../n against EUC-JP string
 historical binary regexp match /.../n against EUC-JP string
 [0, 3, nil, 3]
-", 0, 8);
+historical binary regexp match /.../n against UTF-8 string
+""bar""
+""baz""
+", 0, 9);
         }
 
         public void String_CapacityPointer1() {
@@ -237,10 +247,13 @@ c.append_as_bytes($value, 0x42, $value)
 p c
 begin; ""x"".freeze.append_as_bytes(1); rescue => e; p e.class; end
 begin; (+""x"").append_as_bytes(1, :a); rescue => e; p e; end
+class S < String; def replace(*) = raise(""replace""); end
+begin; S.new(""x"").append_as_bytes(:a); rescue => e; p e; end
 ", @"
 ""abcdefghijxxxxxAxxxxx""
 ""chilledwwwBwww""
 FrozenError
+#<TypeError: wrong argument type Symbol (expected String or Integer)>
 #<TypeError: wrong argument type Symbol (expected String or Integer)>
 ");
         }
