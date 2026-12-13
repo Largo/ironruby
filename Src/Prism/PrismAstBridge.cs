@@ -1327,6 +1327,11 @@ namespace IronRuby.Prism {
             if (!nonAscii && depth == 0) {
                 return true;
             }
+            // In US-ASCII source a string with a byte above 0x7F is binary ("\x80" is), and so is the regexp made of it:
+            // /#{"\x80"}/ is BINARY there, as in MRI, not an invalid multibyte character.
+            if (encoding == RubyEncoding.Ascii) {
+                encoding = RubyEncoding.Binary;
+            }
             try {
                 RubyRegex.CheckLiteralFragment(MutableString.CreateBinary(pattern, encoding), options);
                 // The syntax only for a class left open: a pattern IronRuby cannot compile where Onigmo can is not to make
