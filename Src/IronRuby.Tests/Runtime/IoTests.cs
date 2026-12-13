@@ -2084,7 +2084,7 @@ end
         public void Require_NonAsciiLoadErrorEncoding1() {
             TestOutput(@"
 require 'ruby4'
-[""\u{221e}"", ""\x82\xa0"".dup.force_encoding(""cp932"")].each do |path|
+[""\u{221e}"", ""\x82\xa0"".dup.force_encoding(""cp932""), ""\xff"".b].each do |path|
   begin
     require path
   rescue LoadError => e
@@ -2099,6 +2099,10 @@ true
 #<Encoding:Windows-31J>
 true
 #<Encoding:Windows-31J>
+true
+#<Encoding:BINARY (ASCII-8BIT)>
+true
+#<Encoding:BINARY (ASCII-8BIT)>
 true
 ");
         }

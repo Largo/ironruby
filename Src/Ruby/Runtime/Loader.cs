@@ -345,7 +345,7 @@ namespace IronRuby.Runtime {
                 }
             }
 
-            return LoadFromPath(globalScope, self, strPath, path.Encoding, flags, out loaded);
+            return LoadFromPath(globalScope, self, strPath, path, flags, out loaded);
         }
 
         #region Assemblies
@@ -642,22 +642,29 @@ namespace IronRuby.Runtime {
         /// <summary>
         /// MRI's load_failed formats the name it was given into the message, so a non-ASCII name
         /// keeps its encoding there and in LoadError#path: require of a Windows-31J name raises a
-        /// Windows-31J message that ends with that name [ruby-core:31915].
+        /// Windows-31J message that ends with that name [ruby-core:31915]. The name's own bytes are
+        /// used: the decoded path does not always encode back into the name's encoding (a BINARY
+        /// name is decoded as UTF-8, and a byte not valid there becomes U+FFFD).
         /// </summary>
-        private Exception/*!*/ MissingFileError(string/*!*/ path, RubyEncoding pathEncoding) {
+        private Exception/*!*/ MissingFileError(string/*!*/ path, MutableString given) {
             string message = String.Format("cannot load such file -- {0}", path);
             Exception error = RubyExceptions.CreateLoadError(message);
-            MutableString given = (pathEncoding != null && pathEncoding.IsAsciiIdentity) ? MutableString.Create(path, pathEncoding) : null;
-            if (given != null && !given.IsAscii()) {
-                RubyExceptionData.InitializeException(error, MutableString.Create(message, pathEncoding));
-                _context.SetInstanceVariable(error, "@path", given);
+            if (given != null && given.Encoding.IsAsciiIdentity && !given.IsAscii()) {
+                byte[] prefix = System.Text.Encoding.ASCII.GetBytes("cannot load such file -- ");
+                byte[] name = given.ToByteArray();
+                byte[] bytes = new byte[prefix.Length + name.Length];
+                Buffer.BlockCopy(prefix, 0, bytes, 0, prefix.Length);
+                Buffer.BlockCopy(name, 0, bytes, prefix.Length, name.Length);
+                RubyExceptionData.InitializeException(error, MutableString.CreateBinary(bytes, given.Encoding));
+                _context.SetInstanceVariable(error, "@path", MutableString.CreateBinary(name, given.Encoding));
             } else {
                 _context.SetInstanceVariable(error, "@path", _context.EncodePath(path));
             }
             return error;
         }
 
-        private bool LoadFromPath(Scope globalScope, object self, string/*!*/ path, RubyEncoding/*!*/ pathEncoding, LoadFlags flags, out object loaded) {
+        private bool LoadFromPath(Scope globalScope, object self, string/*!*/ path, MutableString/*!*/ givenPath, LoadFlags flags, out object loaded) {
+            RubyEncoding pathEncoding = givenPath.Encoding;
             Assert.NotNull(pathEncoding, path);
 
             string[] sourceFileExtensions;
@@ -677,7 +684,7 @@ namespace IronRuby.Runtime {
                     loaded = null;
                     return false;
                 }
-                throw MissingFileError(path, pathEncoding);
+                throw MissingFileError(path, givenPath);
             }
 
             ResolvedFile file = files.First();
