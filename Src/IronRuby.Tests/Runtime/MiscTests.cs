@@ -13057,6 +13057,46 @@ end
         }
 
         /// <summary>
+        /// Files that cannot be moved aside for in-place editing are skipped one after another without a frame each, as
+        /// MRI's next_argv loops: ten thousand of them do not exhaust the stack.
+        /// </summary>
+        public void Argf_InplaceSkipMany1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |d|
+  long = File.join(d, ""a"" * 250)
+  File.write(long, ""x\n"")
+  ok = File.join(d, ""ok"")
+  File.write(ok, ""1\n2\n"")
+  a = ARGF.class.new(*([long] * 10000), ok)
+  a.inplace_mode = "".bak.bak""
+  log = []
+  def log.write(*s) = (self << s.join; 0)
+  $stderr = log
+  lines = []
+  out = $stdout
+  while (l = a.gets)
+    lines << l
+    $stdout = out
+  end
+  $stderr = STDERR
+  p lines, log.size, log[0][/Can't rename .*?: (.*)/, 1]
+  p File.read(ok), File.exist?(ok + "".bak.bak"")
+end
+", @"
+[""1\n"", ""2\n""]
+10000
+""File name too long, skipping file""
+""""
+true
+");
+        }
+
+        /// <summary>
         /// ARGF#read with nothing left in any file answers the buffer it was given, emptied, and nil without one, as MRI's
         /// argf_read returns its str (CRuby's TestArgf#test_read3).
         /// </summary>

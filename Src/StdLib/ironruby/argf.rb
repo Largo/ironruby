@@ -515,43 +515,47 @@ ARGF_CLASS = Class.new do
 
   # Opens the next file, or answers false and leaves the last one in place.
   def open_next
-    if @__argv__.empty?
-      if @__started__
-        @__ended__ = true
-        return false
+    # MRI's next_argv goes round again for a file it skips: a loop, not a call per file, so that
+    # thousands of files that cannot be moved aside do not use up the stack
+    while true
+      if @__argv__.empty?
+        if @__started__
+          @__ended__ = true
+          return false
+        end
+        @__started__ = true
+        # MRI's argf_next_argv: standard input cannot be edited in place (rb_warn, at the caller's line)
+        warn("Can't do inplace edit for stdio", uplevel: 0) if @__inplace__
+        set_current($stdin, "-")
+        return true
       end
+
       @__started__ = true
-      # MRI's argf_next_argv: standard input cannot be edited in place (rb_warn, at the caller's line)
-      warn("Can't do inplace edit for stdio", uplevel: 0) if @__inplace__
-      set_current($stdin, "-")
+      name = @__argv__.shift
+      name = name.to_path if name.respond_to?(:to_path)
+      # a path, as MRI's next_argv takes it (FilePathValue): a String or what #to_str makes one,
+      # and a TypeError for anything else - nil included, which String() made ""
+      unless name.is_a?(::String)
+        converted = ::String.try_convert(name)
+        raise ::TypeError, "no implicit conversion of #{name.nil? ? "nil" : name.class} into String" unless converted
+        name = converted
+      end
+
+      if name == "-"
+        if @__inplace__
+          # and a "-" among the files is passed over, not read
+          warn("Can't do inplace edit for stdio; skipping", uplevel: 0)
+          next
+        end
+        set_current($stdin, name)
+      else
+        input = open_input(name)
+        # a file that could not be moved aside is skipped (start_inplace)
+        next unless input
+        set_current(input, name)
+      end
       return true
     end
-
-    @__started__ = true
-    name = @__argv__.shift
-    name = name.to_path if name.respond_to?(:to_path)
-    # a path, as MRI's next_argv takes it (FilePathValue): a String or what #to_str makes one,
-    # and a TypeError for anything else - nil included, which String() made ""
-    unless name.is_a?(::String)
-      converted = ::String.try_convert(name)
-      raise ::TypeError, "no implicit conversion of #{name.nil? ? "nil" : name.class} into String" unless converted
-      name = converted
-    end
-
-    if name == "-"
-      if @__inplace__
-        # and a "-" among the files is passed over, not read
-        warn("Can't do inplace edit for stdio; skipping", uplevel: 0)
-        return open_next
-      end
-      set_current($stdin, name)
-    else
-      input = open_input(name)
-      # a file that could not be moved aside is skipped (start_inplace)
-      return open_next unless input
-      set_current(input, name)
-    end
-    true
   end
 
   def open_input(name)

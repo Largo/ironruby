@@ -1214,6 +1214,7 @@ namespace IronRuby.Tests {
                 Argf_NonStringArgv1,
                 Argf_CopyLineNumber1,
                 Argf_LinenoConversion1,
+                Argf_InplaceSkipMany1,
                 Compiler_ShareableConstantValue1,
                 Compiler_ShareableConstantValue2,
                 Library_NestedDefinitionConflict1,
