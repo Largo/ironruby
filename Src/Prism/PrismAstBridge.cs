@@ -1528,6 +1528,7 @@ namespace IronRuby.Prism {
                 return;
             }
             var pattern = new List<byte>();
+            MutableString folded = null;
             foreach (var part in parts) {
                 Pm.StringNode text = part as Pm.StringNode;
                 if (text == null && part is Pm.EmbeddedStatementsNode embedded) {
@@ -1538,8 +1539,16 @@ namespace IronRuby.Prism {
                     return;
                 }
                 pattern.AddRange(text.Unescaped);
+                // RegexParts has refused pieces that do not go together, so they join here
+                folded = JoinLiteralRun(folded, text);
             }
-            WarnRegexp(pattern.ToArray(), options, RegexLiteralEncoding(node), span);
+            // The folded text is read in its own encoding, as the regexp is made in it (RegularExpression.CreateExpressionM):
+            // /#{"\u3042"}/ is a UTF-8 regexp in an EUC-JP file. Text all ASCII, or a fixed encoding, keeps the literal's.
+            var encoding = RegexLiteralEncoding(node);
+            if (folded != null && encoding != RubyEncoding.Binary && (options & RubyRegexOptions.EncodingMask) == 0 && !folded.IsAscii()) {
+                encoding = folded.Encoding;
+            }
+            WarnRegexp(pattern.ToArray(), options, encoding, span);
         }
 
         // Set when CheckRegexFragment refused a piece of the regexp RegexParts was last given.
