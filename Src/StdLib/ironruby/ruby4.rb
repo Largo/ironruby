@@ -2668,6 +2668,11 @@ class << IO
     readable = mode.include?("r") || mode.include?("+")
     writable = mode.include?("w") || mode.include?("a") || mode.include?("+")
 
+    # The pipe is one of the child's redirections, so naming the same descriptor in the
+    # options is MRI's "fd 1 specified twice" (check_exec_fds).
+    raise ArgumentError, "fd 1 specified twice" if readable && options.key?(:out)
+    raise ArgumentError, "fd 0 specified twice" if writable && options.key?(:in)
+
     parent_read = child_write = parent_write = child_read = nil
     if readable
       parent_read, child_write = Process.__os_pipe__
@@ -2680,7 +2685,14 @@ class << IO
 
     spawn_args = []
     spawn_args << env if env
-    command.is_a?(Array) ? spawn_args.concat(command) : spawn_args << command
+    if command.is_a?(Array)
+      # A command array of one string is that program, never a shell command line:
+      # IO.popen(["echo bar"]) is Errno::ENOENT for a program named "echo bar".
+      command = [[command[0], command[0]]] if command.size == 1 && !command[0].is_a?(Array)
+      spawn_args.concat(command)
+    else
+      spawn_args << command
+    end
     spawn_args << options
 
     begin
@@ -9207,7 +9219,7 @@ module Process
 
   SPAWN_OPTION_KEYS = [
     :unsetenv_others, :close_others, :pgroup, :new_pgroup, :chdir, :umask,
-    :in, :out, :err, :rlimit_core, :rlimit_cpu, :rlimit_fsize, :exception,
+    :in, :out, :err, :rlimit_core, :rlimit_cpu, :rlimit_fsize, :exception, :uid, :gid,
   ].freeze
 
   # File action opcodes, shared with the C# side.
@@ -9293,16 +9305,25 @@ module Process
   # descriptor, an IO, or an array of any of those so that one value redirects
   # several descriptors at once.
   def self.__spawn_key_fds__(key)
-    case key
-    when :in  then [0]
-    when :out then [1]
-    when :err then [2]
-    when Integer then [key]
-    when Array then key.map { |part| __spawn_key_fds__(part) }.flatten
+    key.is_a?(Array) ? key.map { |part| __spawn_redirect_fd__(part) } : [__spawn_redirect_fd__(key)]
+  end
+
+  # MRI's check_exec_redirect_fd: one descriptor of a redirection, named by a number, by
+  # :in, :out or :err, or by an IO. An IO that reads from one pipe and writes to another
+  # (IO.popen's "r+") has no one descriptor to give.
+  def self.__spawn_redirect_fd__(value)
+    case value
+    when Integer
+      raise ArgumentError, "negative file descriptor" if value < 0
+      value
+    when :in  then 0
+    when :out then 1
+    when :err then 2
     else
-      io = __spawn_to_io__(key)
-      raise ArgumentError, "wrong exec redirect: #{key.inspect}" if io.nil?
-      [io.fileno]
+      io = value.is_a?(Symbol) ? nil : __spawn_to_io__(value)
+      raise ArgumentError, "wrong exec redirect" if io.nil?
+      raise ArgumentError, "duplex IO redirection" if __duplex_io?(io)
+      io.fileno
     end
   end
 
@@ -9340,14 +9361,18 @@ module Process
       native = __native_fd__(value)
       raise Errno::EBADF, (value == fd ? "fcntl(F_GETFD)" : "dup2") if native < 0
       [[SPAWN_DUP2, fd, native]]
-    when String, Symbol
-      path = __check_spawn_string__(value.to_s, "path name")
+    when :in, :out, :err
+      [[SPAWN_DUP2, fd, __spawn_redirect_fd__(value)]]
+    when Symbol
+      raise ArgumentError, "wrong exec redirect symbol: #{value}"
+    when String
+      path = __check_spawn_string__(value, "path name")
       [[SPAWN_OPEN, fd, path, __spawn_open_flags__(nil, fd), 0o644]]
     when Array
-      if value[0] == :child
+      if value.size == 2 && value[0] == :child
         # The fourth element tells __spawn__ that the source is the child's descriptor as the
         # other redirections leave it, so it is not ordered with them (MRI's dup2_child).
-        deferred << [SPAWN_DUP2, fd, __spawn_key_fds__(value[1]).first, true]
+        deferred << [SPAWN_DUP2, fd, __spawn_redirect_fd__(value[1]), true]
         []
       else
         path = value[0]
@@ -9357,7 +9382,12 @@ module Process
       end
     else
       io = __spawn_to_io__(value)
-      raise ArgumentError, "wrong exec redirect: #{value.inspect}" if io.nil?
+      raise ArgumentError, "wrong exec redirect action" if io.nil?
+      raise ArgumentError, "duplex IO redirection" if __duplex_io?(io)
+      # The child's standard streams are made blocking (PosixSpawn), and the flag is the
+      # open file's, which this end shares: MRI's parent finds a pipe end it gave a child as
+      # its STDOUT blocking afterwards, so io/nonblock's answer for it goes with the flag.
+      io.instance_variable_set(:@__nonblock__, false) if fd <= 2 && !SPAWN_WINDOWS
       [[SPAWN_DUP2, fd, __spawn_native_fd__(io.fileno)]]
     end
   end
@@ -9376,14 +9406,23 @@ module Process
     if (dir = options[:chdir])
       dir = dir.to_path if !dir.is_a?(String) && dir.respond_to?(:to_path)
       dir = __check_spawn_string__(dir, "path name")
-      raise Errno::ENOENT, dir unless File.directory?(dir)
+      # MRI's child changes directory after its redirections, so a file one of them creates
+      # is there even when the chdir then fails ([Bug #22540]); posix_spawn's chdir action is
+      # ordered last for that, and its failure reported by __spawn_chdir_failure__. A Windows
+      # child is started in its directory, before any redirection.
+      raise Errno::ENOENT, dir if SPAWN_WINDOWS && !File.directory?(dir)
       actions << [SPAWN_CHDIR, dir]
     end
 
+    # MRI's check_exec_fds: a descriptor redirected by two keys is refused, whichever kinds
+    # of redirection they are.
+    redirected = {}
     options.each do |key, value|
       next unless __spawn_redirect_key?(key)
       first = nil
       __spawn_key_fds__(key).each do |fd|
+        raise ArgumentError, "fd #{fd} specified twice" if redirected[fd]
+        redirected[fd] = true
         if first.nil?
           actions.concat(__spawn_redirect__(fd, value, deferred))
           first = fd
@@ -9394,6 +9433,26 @@ module Process
           # the redirection is done, so it is marked to run after the others.
           copies << (value == :close ? [SPAWN_CLOSE, fd] : [SPAWN_DUP2, fd, first, true])
         end
+      end
+    end
+
+    # MRI's check_exec_fds: the source of a [:child, fd] is a descriptor another redirection
+    # of this spawn sets, reached through any chain of [:child, ...] in between, and it is
+    # copied from where that chain ends - so the order they are given in does not matter.
+    unless deferred.empty?
+      direct = {}
+      (actions + copies).each { |action| direct[action[1]] = true if action[0] != SPAWN_CLOSE }
+      child = {}
+      deferred.each { |action| child[action[1]] = action[2] }
+      deferred.each do |action|
+        old = last = action[2]
+        depth = 0
+        while !direct[last] && child.key?(last)
+          last = child[last]
+          raise ArgumentError, "cyclic child fd redirection from #{old}" if (depth += 1) > deferred.size
+        end
+        raise ArgumentError, "child fd #{old} is not redirected" unless direct[last]
+        action[2] = last
       end
     end
 
@@ -9463,14 +9522,16 @@ module Process
     env = nil
     options = {}
 
-    if !args.empty? && args.first.respond_to?(:to_hash) && !args.first.is_a?(String)
+    # An Array (a [command, argv0] pair) or a String is never asked for #to_hash, even one
+    # that has it [Bug #12355]; anything else that converts is an env or an options hash.
+    if !args.empty? && args.first.respond_to?(:to_hash) && !args.first.is_a?(String) && !args.first.is_a?(Array)
       env = args.shift.to_hash
     end
     # The options hash is only recognised behind a command, except that an env hash has
     # already been taken off the front - so `spawn({}, {})` is env plus options and no
     # command, not env plus a command that happens to be a Hash.
     if args.size > 1 || (env && args.size == 1)
-      if !args.empty? && args.last.respond_to?(:to_hash) && !args.last.is_a?(String)
+      if !args.empty? && args.last.respond_to?(:to_hash) && !args.last.is_a?(String) && !args.last.is_a?(Array)
         options = args.pop.to_hash
       end
     end
@@ -9486,7 +9547,7 @@ module Process
 
     options.each_key do |key|
       next if __spawn_redirect_key?(key)
-      raise ArgumentError, "wrong exec option" if key.is_a?(String)
+      raise ArgumentError, "wrong exec option" unless key.is_a?(Symbol)
       unless SPAWN_OPTION_KEYS.include?(key)
         raise ArgumentError, "wrong exec option symbol: #{key}"
       end
@@ -9571,8 +9632,40 @@ module Process
       end
     end
 
-    file, argv = __spawn_command__(command, env)
-    [file, argv, __spawn_env__(env, options[:unsetenv_others]), __spawn_actions__(options), pgroup, options]
+    __spawn_check_ids__(options) unless SPAWN_WINDOWS
+
+    actions = __spawn_actions__(options)
+    begin
+      file, argv = __spawn_command__(command, env)
+    rescue SystemCallError
+      # MRI opens the files of the redirections in the parent before it forks
+      # (rb_execarg_parent_start), so they exist even when there is no command to run.
+      __spawn_open_failure__(actions)
+      raise
+    end
+    [file, argv, __spawn_env__(env, options[:unsetenv_others]), actions, pgroup, options]
+  end
+
+  # :uid and :gid name a user or group as MRI's rb_execarg_addopt takes them (a number, or a
+  # name looked up as Process::UID.from_name does), and MRI's child then calls setuid/setgid.
+  # posix_spawn has no such step, so a child can be started only as who this process
+  # already is - which is what setting the ids it has amounts to - and anything else is the
+  # NotImplementedError MRI raises where the option is not available.
+  def self.__spawn_check_ids__(options)
+    [[:uid, Process::UID, "user"], [:gid, Process::GID, "group"]].each do |key, ids, what|
+      next unless options.key?(key)
+      value = options[key]
+      value = value.to_str if !value.is_a?(String) && !value.is_a?(Integer) && value.respond_to?(:to_str)
+      id = if value.is_a?(Integer) then value
+           elsif value.is_a?(String) then ids.from_name(value)
+           elsif __ir_responds_to__(value, :to_int) && !value.is_a?(Symbol)
+             __ir_int_result__(value, value.__send__(:to_int))
+           else raise TypeError, "no implicit conversion of #{value.class} into Integer"
+           end
+      unless id == ids.rid && id == ids.eid
+        raise NotImplementedError, "#{key} option is unimplemented on this machine"
+      end
+    end
   end
 
   # :umask has no posix_spawn equivalent, and the value is inherited, so set it here
@@ -9606,6 +9699,14 @@ module Process
     end
   end
 
+  # A child that could not change to the :chdir directory fails as one that could not run
+  # its command (posix_spawn reports both by the errno), so the directory is looked at to
+  # tell which: MRI names the directory in that error.
+  def self.__spawn_chdir_failure__(actions, result)
+    chdir = (actions || []).find { |action| action[0] == SPAWN_CHDIR }
+    raise SystemCallError.new(chdir[1], -result) if chdir && !File.directory?(chdir[1])
+  end
+
   def self.spawn(*args)
     __spawn_reporting__(args, nil)
   end
@@ -9632,6 +9733,7 @@ module Process
           parent_failures << e if parent_failures
           raise
         end
+        __spawn_chdir_failure__(actions, result)
       end
       __check__(result, file)
     end
@@ -9658,6 +9760,9 @@ module Process
     end
 
     file, argv, envp, actions, _pgroup, options = __spawn_setup__(args)
+    # The actions run in this process, so a directory that is not there is refused first.
+    chdir = actions.find { |action| action[0] == SPAWN_CHDIR }
+    raise Errno::ENOENT, chdir[1] if chdir && !File.directory?(chdir[1])
     File.umask(options[:umask].to_int) if options[:umask]
     __check__(__exec__(file, argv, envp, actions), file)
   end

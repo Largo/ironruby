@@ -2175,5 +2175,147 @@ nil
 ""l1\nl2\n""
 ");
         }
+
+        /// <summary>
+        /// Spawn's redirections are checked as MRI's check_exec_redirect and check_exec_fds check
+        /// them, with MRI's messages (CRuby's TestProcess#test_execopts_redirect_fd,
+        /// test_execopts_popen, test_execopts_popen_stdio, test_execopts_duplex_io).
+        /// </summary>
+        public void Process_SpawnRedirectChecks1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+def t
+  yield
+  puts ""ok""
+rescue ArgumentError, Errno::ENOENT => e
+  puts ""#{e.class}: #{e.message}""
+end
+t { IO.popen([""echo bar""]) {} }
+t { IO.popen([""echo"", ""qux"", STDOUT=>STDOUT]) {} }
+t { IO.popen(""cat"", :out=>""/dev/null"") {} }
+t { IO.popen(""cat"", ""w"", :in=>""/dev/null"") {} }
+t { IO.popen(""cat"", ""r+"") { |d| system(""true"", d=>STDOUT) } }
+t { IO.popen(""cat"", ""r+"") { |d| system(""true"", STDOUT=>d) } }
+t { Process.wait Process.spawn(""true"", 1=>Process) }
+t { Process.wait Process.spawn(""true"", [Process]=>1) }
+t { Process.wait Process.spawn(""true"", [1, STDOUT]=>2) }
+t { Process.wait Process.spawn(""true"", -1=>2) }
+t { Process.wait Process.spawn(""true"", :out=>:foo) }
+t { Process.wait Process.spawn(""true"", :out=>[:child, :err]) }
+t { Process.wait Process.spawn(""true"", Object.new=>2) }
+t { Process.wait Process.spawn(""true"", 1=>""/dev/null"", [1]=>""/dev/null"") }
+t { IO.popen([""sh"", ""-c"", ""echo err >&2"", :out=>[:child, :err], :err=>""/dev/null""]) { |io| p io.read } }
+", @"
+Errno::ENOENT: No such file or directory - echo bar
+ArgumentError: fd 1 specified twice
+ArgumentError: fd 1 specified twice
+ArgumentError: fd 0 specified twice
+ArgumentError: duplex IO redirection
+ArgumentError: duplex IO redirection
+ArgumentError: wrong exec redirect action
+ArgumentError: wrong exec redirect
+ArgumentError: fd 1 specified twice
+ArgumentError: negative file descriptor
+ArgumentError: wrong exec redirect symbol: foo
+ArgumentError: child fd 2 is not redirected
+ArgumentError: wrong exec option
+ArgumentError: fd 1 specified twice
+ArgumentError: fd 1 specified twice
+");
+        }
+
+        /// <summary>
+        /// A chain of [:child, fd] redirections comes down to the descriptor at its end, whatever
+        /// order they are given in; the :chdir of a child happens after its redirections, so a file
+        /// one creates is there when the directory is not; and an Array or a String argument is
+        /// never asked for #to_hash (CRuby's TestProcess#test_execopts_redirect_dup2_child,
+        /// test_execopts_after_chdir_failure, test_to_hash_on_arguments).
+        /// </summary>
+        public void Process_SpawnChildChainChdir1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |d|
+  out = File.join(d, ""out"")
+  Process.wait spawn(""sh"", ""-c"", ""printf err >&2; printf out"", STDOUT=>out, STDERR=>[:child, 3], 3=>[:child, 4], 4=>[:child, STDOUT])
+  p File.read(out)
+  begin
+    Process.spawn(""pwd"", out: File.join(d, ""child.out""), chdir: File.join(d, ""notexist""))
+  rescue Errno::ENOENT => e
+    p e.message.end_with?(""/notexist""), File.exist?(File.join(d, ""child.out""))
+  end
+end
+class Array; def to_hash; raise ""Array#to_hash""; end; end
+class String; def to_hash; raise ""String#to_hash""; end; end
+p system([""true"", ""true""], ""-e"", """")
+o = Object.new
+def o.to_hash; {""IR_SPAWN_TEST"" => ""x""}; end
+p IO.popen([o, ""sh"", ""-c"", ""echo $IR_SPAWN_TEST""], &:read)
+", @"
+""errout""
+true
+true
+true
+""x\n""
+");
+        }
+
+        /// <summary>
+        /// :uid and :gid name a user or group by number or name; a child can be started as the
+        /// ids this process has (CRuby's TestProcess#test_execopts_uid, test_execopts_gid).
+        /// </summary>
+        public void Process_SpawnUidGid1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+p system(""true"", uid: Process.uid, gid: Process.gid)
+begin
+  system(""true"", uid: ""no-such-user-here"")
+rescue ArgumentError => e
+  p e.message
+end
+begin
+  system(""true"", gid: Object.new)
+rescue TypeError => e
+  p e.message
+end
+", @"
+true
+""can't find user for no-such-user-here""
+""no implicit conversion of Object into Integer""
+");
+        }
+
+        /// <summary>
+        /// A spawned child's standard streams are made blocking, and the flag belongs to the open
+        /// file the parent's end shares, so a pipe end given to a child as its STDOUT is blocking
+        /// afterwards (MRI's run_exec_dup2; CRuby's TestIO#test_nonblock of a child).
+        /// </summary>
+        public void Process_SpawnStandardBlocking1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+require 'io/nonblock'
+r, w = IO.pipe
+p w.nonblock?
+Process.wait spawn(""true"", out: w)
+p w.nonblock?
+p r.nonblock?
+", @"
+true
+false
+true
+");
+        }
     }
 }
