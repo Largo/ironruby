@@ -2682,6 +2682,37 @@ p [""\u{1F600 200D}"", ""\u{1F600 200D 1F3FB}"", ""\u{1F600 200D 301 1F600}"", "
 [1, 1, 2, 1, 2, 2, 2, 2, 2, 2, 1]
 ");
         }
+
+        /// <summary>
+        /// Regexp.linear_time? reads the pattern as Onigmo does: \g without a '<' or a quote is the letter, a plain group
+        /// does not capture in a pattern with named groups, and under the x option (given to the literal, to linear_time?
+        /// with a String, or inline) a '#' starts a comment to the end of the line. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_LinearTime2() {
+            TestOutput(@"
+p ['\g', '(a)\g<1>', ""(a)\\g'1'"", '(?<n>a)(?=(b))', '(?<n>a)(?=(?<m>b))', '(?<n>a)(?>(b))', '(?<n>a)(b)*+'].map { |s| Regexp.linear_time?(s) }
+p Regexp.linear_time?(/a # (?=(b))
+/x), Regexp.linear_time?(/(?x)a # (?=(b))
+/), Regexp.linear_time?(/(?x:a # (?=(b))
+)/), Regexp.linear_time?(/(?x-x)a # (?=(b))
+/), Regexp.linear_time?(/a # (?=(b))
+(?=(c))/x), Regexp.linear_time?(/a [#] (?=(b))/x)
+p Regexp.linear_time?(""a # (?=(b))\n"", Regexp::EXTENDED), Regexp.linear_time?(""a # (?=(b))\n"", ""x""), Regexp.linear_time?(""a # (?=(b))\n"")
+Regexp.linear_time?(""a"", ""q"") rescue p $!
+", @"
+[true, false, false, true, false, true, true]
+true
+true
+true
+false
+false
+false
+true
+true
+false
+#<ArgumentError: unknown regexp option: q>
+");
+        }
     }
 }
 

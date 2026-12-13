@@ -725,7 +725,7 @@ namespace IronRuby.Builtins {
             if (options != Missing.Value && options != null) {
                 context.ReportWarning("flags ignored");
             }
-            return RubyRegex.IsLinearTime(regex.Pattern);
+            return RubyRegex.IsLinearTime(regex.Pattern, (regex.Options & RubyRegexOptions.Extended) != 0);
         }
 
         [RubyMethod("linear_time?", RubyMethodAttributes.PublicSingleton)]
@@ -733,7 +733,8 @@ namespace IronRuby.Builtins {
             [Optional]object options, [Keywords, Optional]object keywords) {
 
             TakeTimeout(context, ref options, keywords);
-            return RubyRegex.IsLinearTime(pattern);
+            // the flags are Regexp.new's, and only the x option changes how the source reads
+            return RubyRegex.IsLinearTime(pattern, (MakeOptions(context, options, null) & RubyRegexOptions.Extended) != 0);
         }
 
         [RubyMethod("last_match", RubyMethodAttributes.PublicSingleton)]

@@ -1414,28 +1414,47 @@ namespace IronRuby.Builtins {
         /// atomic group, whose captures the match cache cannot replay. A capture inside a
         /// look-behind is fine: (?<=(a)) is linear and (?=(a)) is not. A possessive quantifier is
         /// an atomic group too: (a)*+ and (?:(a)b)?+ are not linear, (?:ab)*+ and (a)*?+ are.
+        /// As in Onigmo, a plain group does not capture in a pattern with named groups, \g is a
+        /// call only before '&lt;' or a quote, and under the x option (or an inline (?x)) a '#'
+        /// starts a comment that runs to the end of the line.
         /// </summary>
         public static bool IsLinearTime(MutableString/*!*/ pattern) {
+            return IsLinearTime(pattern, false);
+        }
+
+        public static bool IsLinearTime(MutableString/*!*/ pattern, bool extended) {
             if (HasBackReference(pattern)) {
                 return false;
             }
             int length = pattern.GetCharCount();
+            // in a pattern with named groups the plain ones do not capture (ONIG_OPTION_CAPTURE_GROUP is off)
+            bool plainCaptures = ScanGroupNames(pattern).Length == 0;
             // for each open group, whether a capture inside it makes the pattern non-linear
             var guarded = new List<bool>();
             // for each open group, whether it is or holds a capture group
             var captures = new List<bool>();
+            // for each open group, whether the x option was on outside it, which its ')' restores
+            var outerExtended = new List<bool>();
             int guards = 0;
             for (int i = 0; i < length; i++) {
                 char c = pattern.GetChar(i);
                 if (c == '\\') {
-                    if (i + 1 < length && pattern.GetChar(i + 1) == 'g') {
-                        return false;
+                    if (i + 2 < length && pattern.GetChar(i + 1) == 'g') {
+                        char d = pattern.GetChar(i + 2);
+                        if (d == '<' || d == '\'') {
+                            return false;
+                        }
                     }
                     i++;
+                } else if (c == '#' && extended) {
+                    // an extended-mode comment, which ends at the end of the line
+                    while (i + 1 < length && pattern.GetChar(i + 1) != '\n') {
+                        i++;
+                    }
                 } else if (c == '[') {
                     i = SkipCharacterClass(pattern, i, length);
                 } else if (c == '(') {
-                    bool capture, guard = false;
+                    bool capture, guard = false, inner = extended;
                     if (i + 1 < length && pattern.GetChar(i + 1) == '?') {
                         char k = i + 2 < length ? pattern.GetChar(i + 2) : '\0';
                         char k2 = i + 3 < length ? pattern.GetChar(i + 3) : '\0';
@@ -1449,16 +1468,39 @@ namespace IronRuby.Builtins {
                             }
                             continue;
                         }
+                        // options: (?imx-imx) sets them up to the end of the enclosing group,
+                        // (?imx-imx:...) only inside its own
+                        int j = i + 2;
+                        bool off = false, x = extended;
+                        while (j < length && "imxadlu-".IndexOf(pattern.GetChar(j)) >= 0) {
+                            char o = pattern.GetChar(j);
+                            if (o == '-') {
+                                off = true;
+                            } else if (o == 'x') {
+                                x = !off;
+                            }
+                            j++;
+                        }
+                        if (j > i + 2 && j < length && pattern.GetChar(j) == ')') {
+                            extended = x;
+                            i = j;
+                            continue;
+                        }
+                        if (j > i + 2 && j < length && pattern.GetChar(j) == ':') {
+                            inner = x;
+                        }
                         capture = (k == '<' && k2 != '=' && k2 != '!') || k == '\'';
                         guard = k == '=' || k == '!' || k == '>';
                     } else {
-                        capture = true;
+                        capture = plainCaptures;
                     }
                     if (capture && guards > 0) {
                         return false;
                     }
                     guarded.Add(guard);
                     captures.Add(capture);
+                    outerExtended.Add(extended);
+                    extended = inner;
                     if (guard) {
                         guards++;
                     }
@@ -1468,8 +1510,10 @@ namespace IronRuby.Builtins {
                         guards--;
                     }
                     bool hasCapture = captures[last];
+                    extended = outerExtended[last];
                     guarded.RemoveAt(last);
                     captures.RemoveAt(last);
+                    outerExtended.RemoveAt(last);
                     if (hasCapture) {
                         if (last > 0) {
                             captures[last - 1] = true;
