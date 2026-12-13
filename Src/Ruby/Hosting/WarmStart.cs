@@ -1079,6 +1079,7 @@ namespace IronRuby.Hosting {
             var hostOptions = new ConsoleHostOptions();
             try {
                 new ConsoleHostOptionsParser(hostOptions, runtimeSetup).Parse(args);
+                RubyConsoleHost.RestoreOptionsSeparator(args, hostOptions.IgnoredArgs);
             } catch (InvalidOptionException) {
                 return "invalid host option";
             }
