@@ -2646,6 +2646,35 @@ false
 true
 ");
         }
+
+        /// <summary>
+        /// \X follows more of UAX #29, as Onigmo's: ZWJ extends any character (GB9) but joins the next one only after an
+        /// extended pictographic one (GB11), a control character takes no extending marks (GB4, GB5), and a prepended
+        /// concatenation mark joins what follows it (GB9b) (CRuby's TestRegexp#test_cclass_X). Expected output is CRuby
+        /// 4.0's.
+        /// </summary>
+        public void Regex_GraphemeCluster2() {
+            TestOutput(@"
+[""\u{20 200d}"", ""\u{600 600}"", ""\u{600 20}"", ""\u{261d 1F3FB}"", ""\u{20 324}"", ""\u{a 324}"", ""\u{d 324}"",
+ ""\u{1F477 1F3FF 200D 2640 FE0F}"", ""\u{1F468 200D 1F393}"", ""\u{1f469 200d 2764 fe0f 200d 1f469}"", ""a\u{200d}b"",
+ ""\u{1F1EF 1F1F5 1F1FA}"", ""\u0600\n"", ""\r\n\u0301""].each { |s| p s.scan(/\X/).map(&:dump) }
+", @"
+[""\"" \\u200D\""""]
+[""\""\\u0600\\u0600\""""]
+[""\""\\u0600 \""""]
+[""\""\\u261D\\u{1F3FB}\""""]
+[""\"" \\u0324\""""]
+[""\""\\n\"""", ""\""\\u0324\""""]
+[""\""\\r\"""", ""\""\\u0324\""""]
+[""\""\\u{1F477}\\u{1F3FF}\\u200D\\u2640\\uFE0F\""""]
+[""\""\\u{1F468}\\u200D\\u{1F393}\""""]
+[""\""\\u{1F469}\\u200D\\u2764\\uFE0F\\u200D\\u{1F469}\""""]
+[""\""a\\u200D\"""", ""\""b\""""]
+[""\""\\u{1F1EF}\\u{1F1F5}\"""", ""\""\\u{1F1FA}\""""]
+[""\""\\u0600\"""", ""\""\\n\""""]
+[""\""\\r\\n\"""", ""\""\\u0301\""""]
+");
+        }
     }
 }
 

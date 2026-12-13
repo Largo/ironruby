@@ -2101,15 +2101,16 @@ namespace IronRuby.Builtins {
 
                 case 'X':
                     // An extended grapheme cluster, which .NET has no escape for. This covers what
-                    // text commonly holds (UAX #29 without the Hangul and prepend rules): CRLF, a
-                    // regional indicator pair (a flag), and a code point followed by combining
-                    // marks, variation selectors, emoji modifiers and tags, or joined to further
-                    // code points by ZWJ. Atomic, like Onigmo's.
+                    // text commonly holds (UAX #29 without the Hangul rules): CRLF, a control character
+                    // alone (GB4, GB5), a regional indicator pair (a flag), and prepended concatenation
+                    // marks (GB9b) before a code point followed by combining marks, variation
+                    // selectors, ZWJ, emoji modifiers and tags (GB9, GB9a), where an extended
+                    // pictographic one joins the next by ZWJ (GB11). Atomic, like Onigmo's.
                     _sb.Append(
-                        "(?>\\r\\n|\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF]|" +
-                        "(?:[\\uD800-\\uDBFF][\\uDC00-\\uDFFF]|[^\\uD800-\\uDFFF])" +
-                        "(?:\\p{M}|[\\uFE00-\\uFE0F\\u200C]|\\uD83C[\\uDFFB-\\uDFFF]|\\uDB40[\\uDC20-\\uDC7F]|" +
-                        "\\u200D(?:[\\uD800-\\uDBFF][\\uDC00-\\uDFFF]|[^\\uD800-\\uDFFF]))*" +
+                        "(?>\\r\\n|[\\x00-\\x1F\\x7F-\\x9F\\u2028\\u2029]|\\uD83C[\\uDDE6-\\uDDFF]\\uD83C[\\uDDE6-\\uDDFF]|" +
+                        "(?:[\\u0600-\\u0605\\u06DD\\u070F\\u0890\\u0891\\u08E2\\u0D4E]+(?![\\x00-\\x1F\\x7F-\\x9F\\u2028\\u2029]))?" +
+                        "(?:" + GraphemeExtendedPictographic + "(?:" + GraphemeExtend + "|\\u200D" + GraphemeExtendedPictographic + ")*" +
+                        "|(?:[\\uD800-\\uDBFF][\\uDC00-\\uDFFF]|[^\\uD800-\\uDFFF])(?:" + GraphemeExtend + "|\\u200D)*)" +
                         // an undecodable byte is a cluster of its own to Onigmo (TransformForEscapedBytes)
                         (_state.EscapedBytes ? "|[\\uDC00-\\uDCFF])" : ")")
                     );
@@ -3745,6 +3746,20 @@ namespace IronRuby.Builtins {
                     return CharacterSet.MakeCharacter(c, ((char)c).ToString());
             }
         }
+
+        // What extends a grapheme cluster for \X but ZWJ (Grapheme_Cluster_Break Extend and SpacingMark):
+        // the marks, ZWNJ, the variation selectors, the emoji modifiers and the tags.
+        private const string GraphemeExtend = "\\p{M}|[\\uFE00-\\uFE0F\\u200C]|\\uD83C[\\uDFFB-\\uDFFF]|\\uDB40[\\uDC20-\\uDC7F]";
+
+        // Extended_Pictographic, as far as \X needs it to join emoji with ZWJ: the BMP symbols that are
+        // emoji, and the planes' emoji blocks but for the regional indicators and the emoji modifiers.
+        private const string GraphemeExtendedPictographic =
+            "(?:[\\u00A9\\u00AE\\u203C\\u2049\\u2122\\u2139\\u2194-\\u2199\\u21A9\\u21AA\\u231A\\u231B\\u2328\\u2388\\u23CF" +
+            "\\u23E9-\\u23F3\\u23F8-\\u23FA\\u24C2\\u25AA\\u25AB\\u25B6\\u25C0\\u25FB-\\u25FE\\u2600-\\u2605\\u2607-\\u2612" +
+            "\\u2614-\\u2685\\u2690-\\u2705\\u2708-\\u2712\\u2714\\u2716\\u271D\\u2721\\u2728\\u2733\\u2734\\u2744\\u2747" +
+            "\\u274C\\u274E\\u2753-\\u2755\\u2757\\u2763-\\u2767\\u2795-\\u2797\\u27A1\\u27B0\\u27BF\\u2934\\u2935" +
+            "\\u2B05-\\u2B07\\u2B1B\\u2B1C\\u2B50\\u2B55\\u3030\\u303D\\u3297\\u3299]" +
+            "|\\uD83C[\\uDC00-\\uDDE5\\uDE00-\\uDFFA]|\\uD83D[\\uDC00-\\uDFFF]|\\uD83E[\\uDC00-\\uDFFF]|\\uD83F[\\uDC00-\\uDFFD])";
 
         //
         //  \p{property-name}
