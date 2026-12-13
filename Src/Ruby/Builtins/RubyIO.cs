@@ -859,6 +859,14 @@ namespace IronRuby.Builtins {
             _stream = null;
         }
 
+        /// <summary>
+        /// Whether this IO reads from one stream and writes to another (IO.popen's "r+"), and so
+        /// has no one descriptor: MRI's tied_io_for_writing. IOError when closed.
+        /// </summary>
+        public bool IsDuplex {
+            get { return GetStream().BaseStream is DuplexStream; }
+        }
+
         public void CloseWriter() {
             var duplex = GetStream().BaseStream as DuplexStream;
 

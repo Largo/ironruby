@@ -629,5 +629,69 @@ nil
 nil
 ");
         }
+
+        /// <summary>
+        /// Two threads autoloading two constants of one file: the second thread used to begin its
+        /// autoload after the first had taken it over for the file, and the two then waited for
+        /// each other (CRuby's TestAutoload#test_autoload_same_file [Bug #14742]).
+        /// </summary>
+        public void Autoload_SameFileTwoThreads1() {
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |tmp|
+  path = File.join(tmp, ""ir_autoload_same_file.rb"")
+  File.write(path, ""module IrSameFileFoo; end\nmodule IrSameFileBar; end\n"")
+  values = []
+  100.times do
+    autoload :IrSameFileFoo, path
+    autoload :IrSameFileBar, path
+    t1 = Thread.new { IrSameFileFoo }
+    t2 = Thread.new { IrSameFileBar }
+    values << [t1.value, t2.value].map(&:class)
+    Object.send(:remove_const, :IrSameFileFoo)
+    Object.send(:remove_const, :IrSameFileBar)
+    $LOADED_FEATURES.delete(path)
+  end
+  p values.uniq
+end
+", @"
+[[Module, Module]]
+");
+        }
+
+        /// <summary>
+        /// A file reached through a symlink and through its own path is loaded once: MRI compares
+        /// the realpaths of the features too (CRuby's TestRequire#test_relative_symlink_realpath
+        /// [Bug #17885]).
+        /// </summary>
+        public void Require_SymlinkRealpath1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |tmp|
+  Dir.mkdir(File.join(tmp, ""a""))
+  Dir.mkdir(File.join(tmp, ""b""))
+  File.write(File.join(tmp, ""a"", ""ir_link_a.rb""), 'require_relative ""ir_link_b""')
+  File.write(File.join(tmp, ""a"", ""ir_link_b.rb""), '$ir_link_loads += 1')
+  File.symlink(""../a/ir_link_a.rb"", File.join(tmp, ""b"", ""ir_link_a.rb""))
+  File.symlink(""../a/ir_link_b.rb"", File.join(tmp, ""b"", ""ir_link_b.rb""))
+  $ir_link_loads = 0
+  $:.unshift(File.join(tmp, ""b""))
+  begin
+    p require(""ir_link_b""), require(""ir_link_a""), $ir_link_loads
+  ensure
+    $:.shift
+  end
+end
+", @"
+true
+true
+1
+");
+        }
     }
 }

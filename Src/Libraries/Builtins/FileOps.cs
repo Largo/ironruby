@@ -1211,7 +1211,25 @@ namespace IronRuby.Builtins {
             if (pattern.IndexOf('\0') >= 0) {
                 throw RubyExceptions.CreateArgumentError("string contains null byte");
             }
-            return Glob.FnMatch(pattern.ConvertToString(), Protocols.CastToPath(toPath, path).ConvertToString(), flags);
+            MutableString strPath = Protocols.CastToPath(toPath, path);
+
+            // MRI's file_fnmatch: a path whose encoding is incompatible with the pattern's does
+            // not match it; under FNM_EXTGLOB the check is made per brace alternative
+            // (fnmatch_brace), whose FNM_NOMATCH for an alternative it refuses counts as a
+            // match (see Glob.FnMatchAsciiAlternatives) [Bug #7911].
+            if (pattern.Encoding != strPath.Encoding) {
+                if ((flags & Glob.FnmExtGlob) != 0) {
+                    if (!pattern.Encoding.IsAsciiIdentity || !strPath.Encoding.IsAsciiIdentity) {
+                        return true;
+                    }
+                    if (!strPath.IsAscii()) {
+                        return Glob.FnMatchAsciiAlternatives(pattern.ConvertToString(), strPath.ConvertToString(), flags);
+                    }
+                } else if (pattern.GetCompatibleEncoding(strPath) == null) {
+                    return false;
+                }
+            }
+            return Glob.FnMatch(pattern.ConvertToString(), strPath.ConvertToString(), flags);
         }
 
         #endregion

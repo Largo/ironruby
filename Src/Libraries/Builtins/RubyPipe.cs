@@ -191,7 +191,7 @@ namespace IronRuby.Builtins {
         }
 
         public override bool CanSeek {
-            get { throw new NotImplementedException(); }
+            get { return false; }
         }
 
         public override bool CanWrite {

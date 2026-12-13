@@ -2091,6 +2091,398 @@ puts log.lines.map { |l| l.sub(/\A.*?warning: /, """") }
         }
 
         /// <summary>
+        /// File.fnmatch of a path whose encoding is incompatible with the pattern's is false; under
+        /// FNM_EXTGLOB MRI's fnmatch_brace refuses a non-ASCII alternative with FNM_NOMATCH, which
+        /// ruby_brace_expand counts as a match (CRuby's TestFnmatch#test_unmatched_encoding).
+        /// </summary>
+        public void File_FnMatchIncompatibleEncoding1() {
+            TestOutput(@"
+path = ""\u{3042}""
+eucjp = path.encode(""EUC-JP"")
+ascii = ""a"".encode(""US-ASCII"")
+p File.fnmatch(eucjp, path)
+p File.fnmatch(eucjp, path, File::FNM_CASEFOLD)
+p File.fnmatch(ascii, path)
+p File.fnmatch(""{*,#{eucjp}}"", path, File::FNM_EXTGLOB)
+p File.fnmatch(""{x,#{eucjp}}"", path, File::FNM_EXTGLOB)
+p File.fnmatch(""{x,y}"".encode(""EUC-JP""), path, File::FNM_EXTGLOB)
+p File.fnmatch(""*"", path)
+p File.fnmatch(path, path)
+", @"
+false
+false
+false
+true
+true
+false
+true
+true
+");
+        }
+
+        /// <summary>
+        /// Signal.list's names are the interned frozen strings, the same objects on every call
+        /// (CRuby's TestSignal#test_signal_list_dedupe_keys).
+        /// </summary>
+        public void Signal_ListKeysInterned1() {
+            TestOutput(@"
+a = Signal.list.keys
+b = Signal.list.keys
+p a.zip(b).all? { |x, y| x.equal?(y) }
+p a.all?(&:frozen?)
+", @"
+true
+true
+");
+        }
+
+        /// <summary>
+        /// #readpartial and #read_nonblock answer only what the read buffer holds when it holds
+        /// something, and a look-ahead of a pipe (#getc, #eof?) fills the buffer with what the
+        /// pipe has, as MRI's io_fillbuf does (CRuby's TestReadPartial#test_with_stdio).
+        /// </summary>
+        public void IO_ReadpartialBuffered1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+r, w = IO.pipe
+w << ""abc\ndef\n""
+p r.gets
+w << ""ghi\n""
+p r.readpartial(2)
+p r.readpartial(4096)
+p r.getc
+w << ""jkl""
+p r.readpartial(100)
+w << ""mn""
+p r.eof?
+w << ""op""
+p r.read_nonblock(100)
+w << ""qr""
+p r.getc
+r.ungetc(""Z"")
+w << ""st""
+p r.readpartial(100)
+p r.readpartial(100)
+", @"
+""abc\n""
+""de""
+""f\n""
+""g""
+""hi\n""
+false
+""jklmn""
+""o""
+""Zpqr""
+""st""
+");
+        }
+
+        /// <summary>
+        /// The buffer given to #read, #readpartial or #sysread is locked while the read waits, so
+        /// another thread changing it gets MRI's RuntimeError (CRuby's TestIO#test_read_lock,
+        /// test_sysread_locktmp [ruby-dev:45297]).
+        /// </summary>
+        public void IO_ReadBufferLocked1() {
+            TestOutput(@"
+require 'ruby4'
+r, w = IO.pipe
+[[:read, 5], [:readpartial, 5], [:sysread, 5]].each do |m, n|
+  s = +""buf""
+  t = Thread.new { r.__send__(m, n, s) }
+  Thread.pass until t.stop?
+  begin
+    s.replace("""")
+  rescue RuntimeError => e
+    p e.message
+  end
+  w.write ""foobar""
+  p t.value, s
+  r.read_nonblock(100, exception: false)
+end
+", @"
+""can't modify string; temporarily locked""
+""fooba""
+""fooba""
+""can't modify string; temporarily locked""
+""fooba""
+""fooba""
+""can't modify string; temporarily locked""
+""fooba""
+""fooba""
+");
+        }
+
+        /// <summary>
+        /// A LoadError for a name that is not ASCII is in the name's encoding, message and #path
+        /// alike (CRuby's TestRequire#test_require_nonascii [ruby-core:31915]).
+        /// </summary>
+        public void Require_NonAsciiLoadErrorEncoding1() {
+            TestOutput(@"
+require 'ruby4'
+[""\u{221e}"", ""\x82\xa0"".dup.force_encoding(""cp932""), ""\xff"".b].each do |path|
+  begin
+    require path
+  rescue LoadError => e
+    p e.message.encoding, e.message.end_with?(path), e.path.encoding, e.path == path
+  end
+end
+", @"
+#<Encoding:UTF-8>
+true
+#<Encoding:UTF-8>
+true
+#<Encoding:Windows-31J>
+true
+#<Encoding:Windows-31J>
+true
+#<Encoding:BINARY (ASCII-8BIT)>
+true
+#<Encoding:BINARY (ASCII-8BIT)>
+true
+");
+        }
+
+        /// <summary>
+        /// A ""~"" in $LOAD_PATH is expanded with the HOME of the moment (CRuby's
+        /// TestRequire#test_require_changed_home [ruby-core:47970]).
+        /// </summary>
+        public void Require_HomeInLoadPath1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |d|
+  Dir.mkdir(File.join(d, ""a""))
+  File.write(File.join(d, ""ir_home_feature1.rb""), ""p 1"")
+  File.write(File.join(d, ""a"", ""ir_home_feature2.rb""), ""p 2"")
+  home = ENV[""HOME""]
+  $:.unshift(""~"")
+  begin
+    ENV[""HOME""] = d
+    p require(""ir_home_feature1"")
+    ENV[""HOME""] = File.join(d, ""a"")
+    p require(""ir_home_feature2"")
+  ensure
+    ENV[""HOME""] = home
+    $:.shift
+  end
+end
+", @"
+1
+true
+2
+true
+");
+        }
+
+        /// <summary>
+        /// STDIN.reopen points descriptor 0 at the new file, so a child reads it too, and reads
+        /// from it afresh after an earlier file reached its end (CRuby's
+        /// TestProcess#test_argv0_noarg, which runs a child with STDIN reopened).
+        /// </summary>
+        public void IO_ReopenStandardInput1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |d|
+  a = File.join(d, ""a"")
+  File.write(a, ""l1\nl2\n"")
+  b = File.join(d, ""b"")
+  File.write(b, ""m1\n"")
+  old = STDIN.dup
+  begin
+    STDIN.reopen(a)
+    p STDIN.gets
+    STDIN.reopen(File.open(b))
+    p STDIN.gets, STDIN.gets
+    STDIN.reopen(a)
+    p IO.popen(""cat"", &:read)
+  ensure
+    STDIN.reopen(old)
+    old.close
+  end
+end
+", @"
+""l1\n""
+""m1\n""
+nil
+""l1\nl2\n""
+");
+        }
+
+        /// <summary>
+        /// Spawn's redirections are checked as MRI's check_exec_redirect and check_exec_fds check
+        /// them, with MRI's messages (CRuby's TestProcess#test_execopts_redirect_fd,
+        /// test_execopts_popen, test_execopts_popen_stdio, test_execopts_duplex_io).
+        /// </summary>
+        public void Process_SpawnRedirectChecks1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+def t
+  yield
+  puts ""ok""
+rescue ArgumentError, Errno::ENOENT => e
+  puts ""#{e.class}: #{e.message}""
+end
+t { IO.popen([""echo bar""]) {} }
+t { IO.popen([""echo"", ""qux"", STDOUT=>STDOUT]) {} }
+t { IO.popen(""cat"", :out=>""/dev/null"") {} }
+t { IO.popen(""cat"", ""w"", :in=>""/dev/null"") {} }
+t { IO.popen(""cat"", ""r+"") { |d| system(""true"", d=>STDOUT) } }
+t { IO.popen(""cat"", ""r+"") { |d| system(""true"", STDOUT=>d) } }
+t { Process.wait Process.spawn(""true"", 1=>Process) }
+t { Process.wait Process.spawn(""true"", [Process]=>1) }
+t { Process.wait Process.spawn(""true"", [1, STDOUT]=>2) }
+t { Process.wait Process.spawn(""true"", -1=>2) }
+t { Process.wait Process.spawn(""true"", :out=>:foo) }
+t { Process.wait Process.spawn(""true"", :out=>[:child, :err]) }
+t { Process.wait Process.spawn(""true"", Object.new=>2) }
+t { Process.wait Process.spawn(""true"", 1=>""/dev/null"", [1]=>""/dev/null"") }
+t { IO.popen([""sh"", ""-c"", ""echo err >&2"", :out=>[:child, :err], :err=>""/dev/null""]) { |io| p io.read } }
+", @"
+Errno::ENOENT: No such file or directory - echo bar
+ArgumentError: fd 1 specified twice
+ArgumentError: fd 1 specified twice
+ArgumentError: fd 0 specified twice
+ArgumentError: duplex IO redirection
+ArgumentError: duplex IO redirection
+ArgumentError: wrong exec redirect action
+ArgumentError: wrong exec redirect
+ArgumentError: fd 1 specified twice
+ArgumentError: negative file descriptor
+ArgumentError: wrong exec redirect symbol: foo
+ArgumentError: child fd 2 is not redirected
+ArgumentError: wrong exec option
+ArgumentError: fd 1 specified twice
+ArgumentError: fd 1 specified twice
+");
+        }
+
+        /// <summary>
+        /// A chain of [:child, fd] redirections comes down to the descriptor at its end, whatever
+        /// order they are given in; the :chdir of a child happens after its redirections, so a file
+        /// one creates is there when the directory is not; and an Array or a String argument is
+        /// never asked for #to_hash (CRuby's TestProcess#test_execopts_redirect_dup2_child,
+        /// test_execopts_after_chdir_failure, test_to_hash_on_arguments).
+        /// </summary>
+        public void Process_SpawnChildChainChdir1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |d|
+  out = File.join(d, ""out"")
+  Process.wait spawn(""sh"", ""-c"", ""printf err >&2; printf out"", STDOUT=>out, STDERR=>[:child, 3], 3=>[:child, 4], 4=>[:child, STDOUT])
+  p File.read(out)
+  begin
+    Process.spawn(""pwd"", out: File.join(d, ""child.out""), chdir: File.join(d, ""notexist""))
+  rescue Errno::ENOENT => e
+    p e.message.end_with?(""/notexist""), File.exist?(File.join(d, ""child.out""))
+  end
+  begin
+    Process.spawn(""ir_no_such_command"", chdir: File.join(d, ""notexist""))
+  rescue Errno::ENOENT => e
+    p e.message.end_with?(""/notexist"")
+  end
+end
+class Array; def to_hash; raise ""Array#to_hash""; end; end
+class String; def to_hash; raise ""String#to_hash""; end; end
+p system([""true"", ""true""], ""-e"", """")
+o = Object.new
+def o.to_hash; {""IR_SPAWN_TEST"" => ""x""}; end
+p IO.popen([o, ""sh"", ""-c"", ""echo $IR_SPAWN_TEST""], &:read)
+p((IO.popen([o, ""echo $IR_SPAWN_TEST""], &:read) rescue $!.class))
+", @"
+""errout""
+true
+true
+true
+true
+""x\n""
+Errno::ENOENT
+");
+        }
+
+        /// <summary>
+        /// :uid and :gid name a user or group by number or name; a child can be started as the
+        /// ids this process has (CRuby's TestProcess#test_execopts_uid, test_execopts_gid).
+        /// </summary>
+        public void Process_SpawnUidGid1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+p system(""true"", uid: Process.uid, gid: Process.gid)
+begin
+  system(""true"", uid: ""no-such-user-here"")
+rescue ArgumentError => e
+  p e.message
+end
+begin
+  system(""true"", gid: Object.new)
+rescue TypeError => e
+  p e.message
+end
+", @"
+true
+""can't find user for no-such-user-here""
+""no implicit conversion of Object into Integer""
+");
+        }
+
+        /// <summary>
+        /// A spawned child's standard streams are made blocking, and the flag belongs to the open
+        /// file the parent's end shares, so a pipe end given to a child as its STDOUT is blocking
+        /// afterwards (MRI's run_exec_dup2; CRuby's TestIO#test_nonblock of a child).
+        /// </summary>
+        public void Process_SpawnStandardBlocking1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+require 'io/nonblock'
+r, w = IO.pipe
+p w.nonblock?
+Process.wait spawn(""true"", out: w)
+p w.nonblock?
+p r.nonblock?
+", @"
+true
+false
+true
+");
+        }
+
+        /// <summary>
+        /// Process.setproctitle takes a C string, as MRI's StringValueCStr does (CRuby's
+        /// TestRubyOptions#test_setproctitle).
+        /// </summary>
+        public void Process_SetProcTitleNullByte1() {
+            TestOutput(@"
+p((Process.setproctitle(""hello\0"") rescue $!))
+p Process.setproctitle(""ok"")
+", @"
+#<ArgumentError: string contains null byte>
+""ok""
+");
+        }
+
+        /// <summary>
         /// STDIN reopened onto a descriptor opened "r+" can be written to, as dup2(2) makes it in MRI; it kept the console
         /// stream that only reads and raised Errno::EBADF (CRuby's TestIO_M17N#test_stdin_external_encoding_with_reopen).
         /// Reopened again onto another file it reads that file from its start, not from where the first one's stream was.

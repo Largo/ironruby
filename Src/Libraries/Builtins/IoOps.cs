@@ -395,6 +395,9 @@ namespace IronRuby.Builtins {
                 // io_reopen copies fptr->mode, FMODE_SYNC with it: STDOUT reopened onto STDERR
                 // writes through as STDERR does, and onto a pipe is buffered as the pipe's IO is.
                 self.AutoFlush = source.AutoFlush;
+                if (redirected == null && self.KernelDescriptor == 0) {
+                    redirected = AdoptStandardInput();
+                }
                 if (redirected != null) {
                     self.Context.SetStream(self.GetFileDescriptor(), redirected);
                     self.SetStream(redirected);
@@ -512,6 +515,16 @@ namespace IronRuby.Builtins {
         }
 
         /// <summary>
+        /// A new stream over descriptor 0 once dup2 has pointed it at another file. The console's
+        /// stream remembers the end of the input it reached, and buffers what it read ahead of
+        /// the old file; MRI's reopen drops its read buffer (rbuf.off = rbuf.len = 0) and reads
+        /// the new file from where the descriptor is. Null if 0 cannot be adopted.
+        /// </summary>
+        private static Stream AdoptStandardInput() {
+            return RubyIO.TryAdoptDescriptor(0);
+        }
+
+        /// <summary>
         /// Reopened by path alone, a stream keeps its access mode, and MRI opens the file the way
         /// that mode would: written to only, it is created and truncated (even $stdout, whose own
         /// mode never said so), appended to, it is created; read-write, it has to be there.
@@ -562,11 +575,11 @@ namespace IronRuby.Builtins {
                 return io;
             }
 
-            // A standard output stream is the descriptor a child process inherits, so, as with MRI's
+            // A standard stream is the descriptor a child process inherits, so, as with MRI's
             // dup2, the file has to become that descriptor rather than only the stream Ruby
-            // writes through - or system and exec afterwards still reach the terminal.
+            // reads or writes through - or system and exec afterwards still reach the terminal.
             int native = io.KernelDescriptor;
-            if (native == 1 || native == 2) {
+            if (native >= 0 && native <= 2) {
                 var opened = new RubyIO(io.Context, newStream, mode);
                 bool redirected;
                 try {
@@ -576,6 +589,11 @@ namespace IronRuby.Builtins {
                     opened.Close();
                 }
                 if (redirected) {
+                    Stream input = (native == 0) ? AdoptStandardInput() : null;
+                    if (input != null) {
+                        io.Context.SetStream(io.GetFileDescriptor(), input);
+                        io.SetStream(input);
+                    }
                     io.Mode = mode;
                     if (info.HasEncoding) {
                         io.SetEncodings(info.ExternalEncoding, info.InternalEncoding);
@@ -2241,11 +2259,22 @@ namespace IronRuby.Builtins {
                 given.RequireNotFrozen();
             }
             buffer = (given != null && bytes != 0) ? MutableString.CreateBinary() : PrepareReadBuffer(self, given);
-            int bytesRead = self.AppendBytes(buffer, fully ? Math.Min(bytes, ReadChunk) : bytes);
-            if (fully && bytesRead > 0) {
-                int more;
-                while (bytesRead < bytes && (more = self.AppendBytes(buffer, Math.Min(bytes - bytesRead, ReadChunk))) > 0) {
-                    bytesRead += more;
+            int bytesRead;
+            // MRI's io_fread reads into the buffer under rb_str_locktmp_ensure: while the read
+            // waits, another thread changing the buffer gets "can't modify string; temporarily
+            // locked" [ruby-dev:45297].
+            bool locked = LockReadBuffer(given, buffer);
+            try {
+                bytesRead = self.AppendBytes(buffer, fully ? Math.Min(bytes, ReadChunk) : bytes);
+                if (fully && bytesRead > 0) {
+                    int more;
+                    while (bytesRead < bytes && (more = self.AppendBytes(buffer, Math.Min(bytes - bytesRead, ReadChunk))) > 0) {
+                        bytesRead += more;
+                    }
+                }
+            } finally {
+                if (locked) {
+                    given.UnlockTemporarily();
                 }
             }
             if (given != null && !ReferenceEquals(given, buffer)) {
@@ -2255,6 +2284,19 @@ namespace IronRuby.Builtins {
                 buffer = given;
             }
             return (bytesRead == 0 && bytes != 0) ? null : buffer;
+        }
+
+        /// <summary>
+        /// Locks the caller's buffer for a read that goes into a buffer of its own (rb_str_locktmp).
+        /// A buffer that is already locked is one another thread is reading into, and changing it is
+        /// the RuntimeError of rb_str_modify.
+        /// </summary>
+        private static bool LockReadBuffer(MutableString given, MutableString/*!*/ buffer) {
+            if (given == null || ReferenceEquals(given, buffer)) {
+                return false;
+            }
+            given.LockTemporarily();
+            return true;
         }
 
         [RubyMethod("sysread")]
@@ -2294,6 +2336,25 @@ namespace IronRuby.Builtins {
         /// </summary>
         [RubyMethod("__read_available__", RubyMethodAttributes.PrivateInstance)]
         public static MutableString ReadAvailable(RubyIO/*!*/ self, [DefaultProtocol]int bytes) {
+            return ReadAvailableCore(self, bytes);
+        }
+
+        /// <summary>
+        /// The same, with the caller's buffer locked while the read waits, as MRI's io_getpartial
+        /// locks it (rb_str_locktmp_ensure); the Ruby side fills it afterwards.
+        /// </summary>
+        [RubyMethod("__read_available__", RubyMethodAttributes.PrivateInstance)]
+        public static MutableString ReadAvailable(RubyIO/*!*/ self, [DefaultProtocol]int bytes, [NotNull]MutableString/*!*/ outbuf) {
+            outbuf.RequireNotFrozen();
+            outbuf.LockTemporarily();
+            try {
+                return ReadAvailableCore(self, bytes);
+            } finally {
+                outbuf.UnlockTemporarily();
+            }
+        }
+
+        private static MutableString ReadAvailableCore(RubyIO/*!*/ self, int bytes) {
             self.RequireReadable();
             if (bytes < 0) {
                 throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative length " + bytes + " given"));
@@ -2303,10 +2364,17 @@ namespace IronRuby.Builtins {
             if (bytes == 0) {
                 return buffer;
             }
-            if (self.GetReadableStream().DataBuffered) {
-                // MRI's buffer would hold whatever the descriptor had ready - #getc and #ungetc
-                // leave only a byte or so in this one - so what is ready is read on top of it.
-                // With bytes in hand this never raises "would block".
+            var stream = self.GetReadableStream();
+            if (stream.HoldsWhatMriBuffers) {
+                // MRI's io_getpartial answers what its buffer holds (read_buffered_data) and
+                // reads nothing more: after #gets the rest of what the descriptor had is here,
+                // and what was written after it stays in the pipe for the next read.
+                return self.AppendAvailableBytes(buffer, bytes) == 0 ? null : buffer;
+            }
+            if (stream.DataBuffered) {
+                // Only bytes pushed back into a file's buffer by #ungetc: MRI's would hold the
+                // file's next block besides, so what is there is read on top of them. With bytes
+                // in hand this never raises "would block".
                 return ReadOnceWithoutWaiting(self, bytes, buffer);
             }
             return self.AppendAvailableBytes(buffer, bytes) == 0 ? null : buffer;
@@ -2369,10 +2437,13 @@ namespace IronRuby.Builtins {
             // for the rest.
             int buffered = 0;
             if (stream.DataBuffered) {
+                // What MRI's buffer holds is all its read_buffered_data answers (#gets then
+                // #read_nonblock); after only an #ungetc into a file's, its buffer would hold more.
+                bool readAhead = stream.HoldsWhatMriBuffers;
                 Empty();
                 buffered = io.AppendAvailableBytes(buffer, count);
                 count -= buffered;
-                if (count == 0) {
+                if (count == 0 || readAhead) {
                     return buffer;
                 }
             }
