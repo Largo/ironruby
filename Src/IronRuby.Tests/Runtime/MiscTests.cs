@@ -13716,6 +13716,14 @@ p Marshal.load(d).instance_variable_get(:@x)
 t = c.at(0); t.instance_variable_set(:@a, 1)
 p Marshal.dump(t)[0, 3], Marshal.load(Marshal.dump(t)).instance_variable_get(:@a)
 p((Marshal.dump(Class.new(Time) { undef_method :_dump }.new) rescue $!.class))
+e = Class.new(Time) do
+  alias_method :_dump_data, :_dump
+  undef_method :_dump
+  def respond_to_missing?(name, priv) = name == :_load_data || super
+  def method_missing(name, *args) = name == :_load_data ? (@y = args[0].bytesize) : super
+end
+E = e
+p Marshal.load(Marshal.dump(e.at(0))).instance_variable_get(:@y)
 ", @"
 false
 ""wrong number of arguments (given 1, expected 0)""
@@ -13727,6 +13735,7 @@ true
 ""\x04\bI""
 1
 TypeError
+8
 ");
         }
 

@@ -2207,7 +2207,10 @@ namespace IronRuby.Builtins {
                 if (objectRef >= 0) {
                     _objects[objectRef] = obj;
                 }
-                if (!Context.ResolveMethod(obj, "_load_data", true).Found) {
+                // rb_obj_respond_to, as for _load: a #respond_to_missing? that answers for _load_data counts.
+                bool ranUserCode = false;
+                if (!Context.ResolveMethod(obj, "_load_data", true).Found
+                    && !ObjRespondTo(_sites, Context.GetImmediateClassOf(obj), obj, "_load_data", ref ranUserCode)) {
                     throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("class {0} needs to have instance method '_load_data'",
                         theClass.GetDisplayName(Context, false).ToString()));
                 }
