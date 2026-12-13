@@ -1951,5 +1951,35 @@ puts log.lines.map { |l| l.sub(/\A.*?warning: /, """") }
 """".write is outdated interface which accepts just one argument
 ");
         }
+
+        /// <summary>
+        /// File.fnmatch of a path whose encoding is incompatible with the pattern's is false; under
+        /// FNM_EXTGLOB MRI's fnmatch_brace refuses a non-ASCII alternative with FNM_NOMATCH, which
+        /// ruby_brace_expand counts as a match (CRuby's TestFnmatch#test_unmatched_encoding).
+        /// </summary>
+        public void File_FnMatchIncompatibleEncoding1() {
+            TestOutput(@"
+path = ""\u{3042}""
+eucjp = path.encode(""EUC-JP"")
+ascii = ""a"".encode(""US-ASCII"")
+p File.fnmatch(eucjp, path)
+p File.fnmatch(eucjp, path, File::FNM_CASEFOLD)
+p File.fnmatch(ascii, path)
+p File.fnmatch(""{*,#{eucjp}}"", path, File::FNM_EXTGLOB)
+p File.fnmatch(""{x,#{eucjp}}"", path, File::FNM_EXTGLOB)
+p File.fnmatch(""{x,y}"".encode(""EUC-JP""), path, File::FNM_EXTGLOB)
+p File.fnmatch(""*"", path)
+p File.fnmatch(path, path)
+", @"
+false
+false
+false
+true
+true
+false
+true
+true
+");
+        }
     }
 }
