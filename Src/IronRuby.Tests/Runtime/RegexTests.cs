@@ -1533,6 +1533,38 @@ character class has duplicated range: /[aa]/
         }
 
         /// <summary>
+        /// An interpolated /.../o runs its interpolations once, as MRI's `once' instruction does, and a thread that reaches it while
+        /// another is still running them waits for that one's regexp (CRuby's TestRegexp#test_once_multithread). An interpolation
+        /// that raises leaves it to be tried again. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_OnceInterpolation1() {
+            TestOutput(@"
+require 'ruby4'
+3.times { /#{p 1}/o }
+def f(x) = /#{x}/o
+p f(1), f(2)
+2.times { begin; /#{raise ""x""}/o; rescue => e; p e; end }
+eval(%q{2.times { /#{p 2}/o }})
+m = Thread::Mutex.new
+pr = proc { |i| /#{m.unlock; sleep 0.2; i}/o }
+ary = []
+n = 0
+th1 = Thread.new { m.lock; ary << pr.call(n += 1) }
+th2 = Thread.new { m.lock; ary << pr.call(n += 1) }
+th1.join; th2.join
+p ary
+", @"
+1
+/1/
+/1/
+#<RuntimeError: x>
+#<RuntimeError: x>
+2
+[/1/, /1/]
+");
+        }
+
+        /// <summary>
         /// In extended mode Onigmo skips white space before it reads the next token, so a space is nothing: not an atom of a group's
         /// body ((?:a* )+ warns of its redundant nested '*' as (?:a*)+ does) and no end of the entity a quantifier after it applies to
         /// (a* * is a**, which .NET refused as a nested quantifier). Without /x the space is a character. Expected output is CRuby 4.0's.

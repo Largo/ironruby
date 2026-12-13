@@ -53,7 +53,27 @@ namespace IronRuby.Compiler.Ast {
         }
 
         internal override MSA.Expression/*!*/ TransformReadCore(AstGenerator/*!*/ gen) {
-            return StringConstructor.TransformConcatentation(gen, _pattern, this);
+            var create = StringConstructor.TransformConcatentation(gen, _pattern, this);
+            if ((_options & RubyRegexOptions.Once) == 0 || _pattern.TrueForAll(part => part is StringLiteral)) {
+                return create;
+            }
+
+            // An interpolated /.../o runs its interpolations once, as MRI's `once' instruction does:
+            // 3.times { /#{p 1}/o } prints 1 once, and a second thread waits for the first's regexp.
+            var box = Ast.Variable(typeof(StrongBox<RubyRegex>), "#onceBox");
+            var result = Ast.Variable(typeof(RubyRegex), "#onceRegex");
+            return Ast.Block(new[] { box, result },
+                Ast.Assign(box, gen.RegexCacheBox()),
+                Ast.Assign(result, Methods.EnterRegexOnce.OpCall(box)),
+                Ast.Condition(
+                    Ast.Equal(result, AstUtils.Constant(null, typeof(RubyRegex))),
+                    Ast.TryFinally(
+                        Methods.SetRegexOnce.OpCall(box, create),
+                        Methods.ExitRegexOnce.OpCall(box)
+                    ),
+                    result
+                )
+            );
         }
 
         MSA.Expression/*!*/ StringConstructor.IFactory.CreateExpression(AstGenerator/*!*/ gen, string/*!*/ literal, RubyEncoding/*!*/ encoding) {

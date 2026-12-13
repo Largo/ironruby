@@ -254,6 +254,7 @@ namespace IronRuby.Tests {
                 Regex_PosixBracketOpen1,
                 Regex_LookBehindPattern1,
                 Regex_InterpolatedWarnings1,
+                Regex_OnceInterpolation1,
                 Regex_ExtendedWhitespace1,
                 Regex_ExtendedVerticalTab2,
                 Regex_ExtendedOnigmoKeepsSpace1,
