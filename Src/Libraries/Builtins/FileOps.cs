@@ -1223,7 +1223,10 @@ namespace IronRuby.Builtins {
                         return true;
                     }
                     if (!strPath.IsAscii()) {
-                        return Glob.FnMatchAsciiAlternatives(pattern.ConvertToString(), strPath.ConvertToString(), flags);
+                        // fnmatch_brace matches the path's bytes in the pattern's encoding: a BINARY "?" is one
+                        // byte of a UTF-8 "\u00E9", and "??" is all of it
+                        MutableString bytes = MutableString.CreateBinary(strPath.ToByteArray(), pattern.Encoding);
+                        return Glob.FnMatchAsciiAlternatives(pattern.ConvertToString(), bytes.ConvertToString(), flags);
                     }
                 } else if (pattern.GetCompatibleEncoding(strPath) == null) {
                     return false;

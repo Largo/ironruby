@@ -2121,6 +2121,30 @@ true
         }
 
         /// <summary>
+        /// File.fnmatch? under FNM_EXTGLOB matches a non-ASCII path's bytes in the encoding of a pattern of another
+        /// encoding (MRI's fnmatch_brace): a BINARY "?" is one byte of a UTF-8 "\u00E9". Expected output is CRuby 4.0's.
+        /// </summary>
+        public void File_FnMatchBinaryPattern1() {
+            TestOutput(@"
+e = ""\u00e9""
+p File.fnmatch(""?"".b, e, File::FNM_EXTGLOB), File.fnmatch(""??"".b, e, File::FNM_EXTGLOB)
+p File.fnmatch(""{?,x}"".b, e, File::FNM_EXTGLOB), File.fnmatch(""{??,x}"".b, e, File::FNM_EXTGLOB)
+p File.fnmatch(""*"".b, e, File::FNM_EXTGLOB), File.fnmatch(""?"".b, e), File.fnmatch(""??"".b, e)
+p File.fnmatch(""?"".dup.force_encoding(""EUC-JP""), e, File::FNM_EXTGLOB), File.fnmatch(""??"".dup.force_encoding(""EUC-JP""), e, File::FNM_EXTGLOB)
+", @"
+false
+true
+false
+true
+true
+true
+false
+true
+false
+");
+        }
+
+        /// <summary>
         /// Signal.list's names are the interned frozen strings, the same objects on every call
         /// (CRuby's TestSignal#test_signal_list_dedupe_keys).
         /// </summary>
