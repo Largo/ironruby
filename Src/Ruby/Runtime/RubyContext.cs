@@ -4834,8 +4834,9 @@ namespace IronRuby.Runtime {
             // .NET string, so the filesystem encoding has to be able to represent one: ASCII
             // incompatible encodings cannot (MRI's answer to Encoding.default_external =
             // Encoding::UTF_16BE is that every path operation raises
-            // Encoding::CompatibilityError, which this layer has no way to report), and neither
-            // can ASCII-8BIT, which rejects every character above U+00FF.
+            // Encoding::CompatibilityError, which this layer has no way to report). The names
+            // themselves are bytes, UTF-8 to .NET, tagged with the filesystem encoding (EncodePath):
+            // under -EASCII-8BIT Dir.entries gives "\xE3\x81\x82" in a BINARY string.
             //
             // On Windows file names are Unicode and MRI's filesystem encoding is UTF-8 whatever
             // the console's code page: under code page 850 a path holding a character CP850 has
@@ -4844,7 +4845,7 @@ namespace IronRuby.Runtime {
                 return RubyEncoding.UTF8;
             }
             var external = _defaultExternalEncoding;
-            if (external == null || !external.IsAsciiIdentity || external == RubyEncoding.Binary) {
+            if (external == null || !external.IsAsciiIdentity) {
                 return RubyEncoding.UTF8;
             }
             return external;
@@ -4860,9 +4861,36 @@ namespace IronRuby.Runtime {
 
         public MutableString TryEncodePath(string/*!*/ path) {
             var encoding = GetPathEncoding();
-            var result = TryEncodeRawAsciiPath(path, encoding) ?? MutableString.Create(path, encoding);
-            return result.ContainsInvalidCharacters() ? null : result;
+            var raw = TryEncodeRawAsciiPath(path, encoding) ?? TryEncodeRawPath(path, encoding, true);
+            if (raw != null) {
+                return raw;
+            }
+            var result = MutableString.Create(path, encoding);
+            return result.ContainsInvalidCharacters() ? TryEncodeRawPath(path, encoding, false) : result;
         }
+
+        /// <summary>
+        /// Off Windows a file name is bytes, and MRI tags them with the filesystem encoding without
+        /// converting them: under -EEUC-JP Dir.entries gives "\xE3\x81\x82" (UTF-8 bytes) in an EUC-JP
+        /// string, and under -EASCII-8BIT in a BINARY one. The bytes are the UTF-8 .NET reads the name
+        /// from; DecodePath reads them back so. A name made from bytes that are no UTF-8 ("\xA4\xA2" in
+        /// EUC-JP) has no .NET name, and is converted instead, so when the UTF-8 bytes are not valid in
+        /// the encoding (<paramref name="onlyValid"/>) the name is converted back while it can be.
+        /// </summary>
+        private static MutableString TryEncodeRawPath(string/*!*/ path, RubyEncoding/*!*/ encoding, bool onlyValid) {
+            if (encoding == RubyEncoding.UTF8 || Path.DirectorySeparatorChar == '\\' || !encoding.IsAsciiIdentity) {
+                return null;
+            }
+            foreach (char c in path) {
+                if (c > 0x7f) {
+                    var raw = MutableString.CreateBinary(Encoding.UTF8.GetBytes(path), encoding);
+                    return (onlyValid && encoding != RubyEncoding.Binary && raw.ContainsInvalidCharacters()) ? null : raw;
+                }
+            }
+            return null;
+        }
+
+        private static readonly Encoding StrictUTF8 = new UTF8Encoding(false, true);
 
         /// <summary>
         /// Under the C locale the filesystem encoding is US-ASCII, which has no character for a
@@ -4883,13 +4911,17 @@ namespace IronRuby.Runtime {
         }
 
         internal static MutableString/*!*/ EncodePath(string/*!*/ path, RubyEncoding/*!*/ encoding) {
-            var raw = TryEncodeRawAsciiPath(path, encoding);
+            var raw = TryEncodeRawAsciiPath(path, encoding) ?? TryEncodeRawPath(path, encoding, true);
             if (raw != null) {
                 return raw;
             }
             try {
                 return MutableString.Create(path, encoding).CheckEncoding();
             } catch (EncoderFallbackException e) {
+                raw = TryEncodeRawPath(path, encoding, false);
+                if (raw != null) {
+                    return raw;
+                }
                 throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateEINVAL(
                     e,
                     "Path \"{0}\" contains characters that cannot be represented in encoding {1}: {2}",
@@ -4909,6 +4941,16 @@ namespace IronRuby.Runtime {
                 if (path.Encoding == RubyEncoding.Binary || path.Encoding == RubyEncoding.Ascii && !path.IsAscii()) {
                     // force UTF8 encoding to make round-trip work (see TryEncodeRawAsciiPath):
                     return path.ToString(Encoding.UTF8);
+                } else if (Path.DirectorySeparatorChar != '\\' && path.Encoding != RubyEncoding.UTF8 && path.Encoding.IsAsciiIdentity &&
+                    !path.IsAscii()) {
+                    // MRI hands the bytes to the system whatever the string's encoding says (TryEncodeRawPath):
+                    // "\xC2\xA1" in an EUC-JP string names the file "\u00A1". Bytes that are no UTF-8 have no
+                    // .NET name, and are converted from their encoding as before.
+                    try {
+                        return StrictUTF8.GetString(path.ToByteArray());
+                    } catch (DecoderFallbackException) {
+                        return path.ConvertToString();
+                    }
                 } else {
                     return path.ConvertToString();
                 }

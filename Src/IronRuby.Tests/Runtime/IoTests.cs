@@ -2109,5 +2109,46 @@ File.delete(path)
 ""\xE3\x81\x82""
 ");
         }
+
+        /// <summary>
+        /// Off Windows a file name is bytes, which MRI tags with the filesystem encoding (the default external one, BINARY
+        /// included) without converting them, and takes as they are whatever the encoding of the string naming a file
+        /// (CRuby's TestDir_M17N#test_filename_utf8_raw_jp_name and #test_filename_as_bytes_extutf8). Expected output is
+        /// CRuby 4.0's.
+        /// </summary>
+        public void Dir_RawFileNameBytes1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |dir|
+  File.write(File.join(dir, ""\u00a1""), """")
+  verbose, $VERBOSE = $VERBOSE, nil
+  saved = Encoding.default_external
+  begin
+    %w[ASCII-8BIT EUC-JP ISO-8859-1].each do |e|
+      Encoding.default_external = e
+      names = Dir.children(dir)
+      p [e, names.map(&:b), names.map(&:encoding), Encoding.find(""filesystem"")]
+      p File.exist?(File.join(dir, ""\xC2\xA1"".dup.force_encoding(e)))
+    end
+  ensure
+    Encoding.default_external = saved
+    $VERBOSE = verbose
+  end
+  p File.exist?(File.join(dir, ""\xC2\xA1"".dup.force_encoding(""euc-jp"")))
+end
+", @"
+[""ASCII-8BIT"", [""\xC2\xA1""], [#<Encoding:BINARY (ASCII-8BIT)>], #<Encoding:BINARY (ASCII-8BIT)>]
+true
+[""EUC-JP"", [""\xC2\xA1""], [#<Encoding:EUC-JP>], #<Encoding:EUC-JP>]
+true
+[""ISO-8859-1"", [""\xC2\xA1""], [#<Encoding:ISO-8859-1>], #<Encoding:ISO-8859-1>]
+true
+true
+");
+        }
     }
 }
