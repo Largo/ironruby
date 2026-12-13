@@ -110,7 +110,8 @@ namespace IronRuby.Builtins {
             try {
                 self._rawEntries = self.Platform.GetFileSystemEntries(strName, "*");
             } catch (Exception ex) {
-                throw ToRubyException(ex, strName, DirectoryOperation.Open);
+                // the message names the path in its own encoding ([ruby-dev:45279])
+                throw RubyExceptions.WithPathInMessage(ToRubyException(ex, strName, DirectoryOperation.Open), dirname, strName);
             }
             self._dirName = dirname.Clone();
             self._pos = -2;

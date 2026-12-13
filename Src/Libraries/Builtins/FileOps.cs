@@ -160,7 +160,14 @@ namespace IronRuby.Builtins {
             bool creating = (info.Mode & IOMode.CreateIfNotExists) != 0
                 && !file.Context.Platform.FileExists(strPath);
 
-            var stream = RubyFile.OpenFileStream(file.Context, strPath, info.Mode);
+            Stream stream;
+            try {
+                stream = RubyFile.OpenFileStream(file.Context, strPath, info.Mode);
+            } catch (Exception e) {
+                // the message names the path in its own encoding ([ruby-dev:45279])
+                RubyExceptions.WithPathInMessage(e, path, strPath);
+                throw;
+            }
 
             if (creating && permission != 0 && Posix.IsAvailable) {
                 int umask = NativeUmask(0);

@@ -918,6 +918,33 @@ namespace IronRuby.Runtime {
             return new ExternalException(function != null ? text + " @ " + function + " - " + detail : MakeMessage(detail, text), errno);
         }
 
+        /// <summary>
+        /// MRI's rb_syserr_fail_path writes the path into the error's message as it was given, so the message of an error about a
+        /// path that is not ASCII is in the path's encoding: File.open("あ".encode("sjis")) fails with a Windows-31J message
+        /// ([ruby-dev:45279]). The error made here said the path decoded, in UTF-8; if its message ends in that decoded path, the
+        /// message becomes the same text ending in the path's own bytes. Answers <paramref name="error"/>.
+        /// </summary>
+        public static Exception/*!*/ WithPathInMessage(Exception/*!*/ error, MutableString/*!*/ path, string/*!*/ decodedPath) {
+            var encoding = path.Encoding;
+            if (encoding == RubyEncoding.UTF8 || !encoding.IsAsciiIdentity || path.IsAscii() || decodedPath.Length == 0) {
+                return error;
+            }
+            var data = RubyExceptionData.GetInstance(error);
+            var message = data.Message as MutableString;
+            if (message == null || message.Encoding != RubyEncoding.UTF8) {
+                return error;
+            }
+            string text = message.ToString();
+            string suffix = " - " + decodedPath;
+            if (!text.EndsWith(suffix, StringComparison.Ordinal)) {
+                return error;
+            }
+            var result = MutableString.CreateBinary(Encoding.UTF8.GetBytes(text.Substring(0, text.Length - decodedPath.Length)), encoding);
+            result.Append(path.ToByteArray());
+            data.Message = result;
+            return error;
+        }
+
         public static Exception/*!*/ CreateEEXIST() {
             return new ExistError();
         }

@@ -1615,6 +1615,42 @@ Errno::ENOENT: No such file or directory @ rb_sysopen - nope (2)
         }
 
         /// <summary>
+        /// The message of an error from opening a file or a directory names the path in the path's own encoding, as MRI's
+        /// rb_syserr_fail_path writes it ([ruby-dev:45279], CRuby's TestIO_M17N#test_error_nonascii and
+        /// TestDir_M17N#test_error_nonascii). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void File_OpenErrorPathEncoding1() {
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |d|
+  Dir.chdir(d) do
+    [""あ"".encode(""sjis""), ""ÿ"".encode(""iso-8859-1""), ""あ"".encode(""euc-jp""), ""あ""].each do |path|
+      [-> { File.open(path) }, -> { Dir.open(path) }, -> { open(path) }].each do |f|
+        f.call
+      rescue SystemCallError => e
+        p [e.class, e.message.encoding, e.message.b.end_with?(path.b)]
+      end
+    end
+  end
+end
+", @"
+[Errno::ENOENT, #<Encoding:Windows-31J>, true]
+[Errno::ENOENT, #<Encoding:Windows-31J>, true]
+[Errno::ENOENT, #<Encoding:Windows-31J>, true]
+[Errno::ENOENT, #<Encoding:ISO-8859-1>, true]
+[Errno::ENOENT, #<Encoding:ISO-8859-1>, true]
+[Errno::ENOENT, #<Encoding:ISO-8859-1>, true]
+[Errno::ENOENT, #<Encoding:EUC-JP>, true]
+[Errno::ENOENT, #<Encoding:EUC-JP>, true]
+[Errno::ENOENT, #<Encoding:EUC-JP>, true]
+[Errno::ENOENT, #<Encoding:UTF-8>, true]
+[Errno::ENOENT, #<Encoding:UTF-8>, true]
+[Errno::ENOENT, #<Encoding:UTF-8>, true]
+");
+        }
+
+        /// <summary>
         /// An escaped character in a bracket expression is that character: "[a\-c]" is 'a', '-' and 'c', not the range
         /// a-c, and an escaped '!' does not negate (CRuby's TestFnmatch#test_escape).
         /// </summary>
