@@ -2076,5 +2076,66 @@ end
 ""fooba""
 ");
         }
+
+        /// <summary>
+        /// A LoadError for a name that is not ASCII is in the name's encoding, message and #path
+        /// alike (CRuby's TestRequire#test_require_nonascii [ruby-core:31915]).
+        /// </summary>
+        public void Require_NonAsciiLoadErrorEncoding1() {
+            TestOutput(@"
+require 'ruby4'
+[""\u{221e}"", ""\x82\xa0"".dup.force_encoding(""cp932"")].each do |path|
+  begin
+    require path
+  rescue LoadError => e
+    p e.message.encoding, e.message.end_with?(path), e.path.encoding, e.path == path
+  end
+end
+", @"
+#<Encoding:UTF-8>
+true
+#<Encoding:UTF-8>
+true
+#<Encoding:Windows-31J>
+true
+#<Encoding:Windows-31J>
+true
+");
+        }
+
+        /// <summary>
+        /// A ""~"" in $LOAD_PATH is expanded with the HOME of the moment (CRuby's
+        /// TestRequire#test_require_changed_home [ruby-core:47970]).
+        /// </summary>
+        public void Require_HomeInLoadPath1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |d|
+  Dir.mkdir(File.join(d, ""a""))
+  File.write(File.join(d, ""ir_home_feature1.rb""), ""p 1"")
+  File.write(File.join(d, ""a"", ""ir_home_feature2.rb""), ""p 2"")
+  home = ENV[""HOME""]
+  $:.unshift(""~"")
+  begin
+    ENV[""HOME""] = d
+    p require(""ir_home_feature1"")
+    ENV[""HOME""] = File.join(d, ""a"")
+    p require(""ir_home_feature2"")
+  ensure
+    ENV[""HOME""] = home
+    $:.shift
+  end
+end
+", @"
+1
+true
+2
+true
+");
+        }
     }
 }

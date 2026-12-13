@@ -636,8 +636,24 @@ namespace IronRuby.Runtime {
         /// and answered nil for every load error because nothing ever set it.
         /// </summary>
         private Exception/*!*/ MissingFileError(string/*!*/ path) {
-            Exception error = RubyExceptions.CreateLoadError(String.Format("cannot load such file -- {0}", path));
-            _context.SetInstanceVariable(error, "@path", _context.EncodePath(path));
+            return MissingFileError(path, null);
+        }
+
+        /// <summary>
+        /// MRI's load_failed formats the name it was given into the message, so a non-ASCII name
+        /// keeps its encoding there and in LoadError#path: require of a Windows-31J name raises a
+        /// Windows-31J message that ends with that name [ruby-core:31915].
+        /// </summary>
+        private Exception/*!*/ MissingFileError(string/*!*/ path, RubyEncoding pathEncoding) {
+            string message = String.Format("cannot load such file -- {0}", path);
+            Exception error = RubyExceptions.CreateLoadError(message);
+            MutableString given = (pathEncoding != null && pathEncoding.IsAsciiIdentity) ? MutableString.Create(path, pathEncoding) : null;
+            if (given != null && !given.IsAscii()) {
+                RubyExceptionData.InitializeException(error, MutableString.Create(message, pathEncoding));
+                _context.SetInstanceVariable(error, "@path", given);
+            } else {
+                _context.SetInstanceVariable(error, "@path", _context.EncodePath(path));
+            }
             return error;
         }
 
@@ -661,7 +677,7 @@ namespace IronRuby.Runtime {
                     loaded = null;
                     return false;
                 }
-                throw MissingFileError(path);
+                throw MissingFileError(path, pathEncoding);
             }
 
             ResolvedFile file = files.First();
@@ -963,6 +979,11 @@ namespace IronRuby.Runtime {
                 // directory, so the feature - and __FILE__ in it - gets an absolute path
                 string dir = loadPath;
                 try {
+                    // MRI's rb_get_expanded_load_path expands "~" in an entry with the HOME of
+                    // the moment, so changing ENV["HOME"] moves the entry [ruby-core:47970].
+                    if (dir == "~" || dir.StartsWith("~/", StringComparison.Ordinal) || dir.StartsWith("~\\", StringComparison.Ordinal)) {
+                        dir = RubyUtils.ExpandPath(_context.Platform, dir);
+                    }
                     if (dir.Length > 0 && !Platform.IsAbsolutePath(dir)) {
                         dir = Platform.GetFullPath(dir);
                     }
