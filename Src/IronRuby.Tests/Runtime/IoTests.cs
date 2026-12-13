@@ -2519,9 +2519,11 @@ true
         public void Process_SetProcTitleNullByte1() {
             TestOutput(@"
 p((Process.setproctitle(""hello\0"") rescue $!))
+p((Process.setproctitle(""a\0"".encode(""UTF-16LE"")) rescue $!))
 p Process.setproctitle(""ok"")
 ", @"
 #<ArgumentError: string contains null byte>
+#<ArgumentError: string contains null char>
 ""ok""
 ");
         }
