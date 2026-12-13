@@ -247,8 +247,10 @@ namespace IronRuby.StandardLibrary.Threading {
 
         [RubyMethod("initialize", RubyMethodAttributes.PrivateInstance)]
         public static RubyQueue/*!*/ Reinitialize(ConversionStorage<IList>/*!*/ toA, RubyContext/*!*/ context, RubyQueue/*!*/ self, object items) {
-            self._initialized = true;
+            // MRI converts the argument before it sets up the queue: a failed first #initialize leaves
+            // the queue uninitialized.
             Fill(toA, context, self, items);
+            self._initialized = true;
             return self;
         }
 
