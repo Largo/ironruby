@@ -1565,6 +1565,33 @@ p ary
         }
 
         /// <summary>
+        /// /#{x}/ starts from an empty literal fragment as /a#{x}/ starts from ""a"", and in a US-ASCII file an ASCII fragment of a
+        /// regexp is BINARY (MRI's reg_fragment_setenc), so a byte escape interpolated alone fixes the regexp to BINARY there too
+        /// (CRuby's TestM17N#test_regexp_ascii). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_SingleInterpolationUsAsciiSource1() {
+            TestOutput(@"
+$u = ""\u3042""
+eval(<<'RUBY')
+# coding: US-ASCII
+s = '\xc2\xa1'
+x = 'z'
+[/#{s}/, /a#{s}/, /#{s}a/, /#{x}/, /#{$u}/, /#{s}/n].each { |r| p [r.encoding, r.fixed_encoding?] }
+RUBY
+s = '\xc2\xa1'
+p [/#{s}/.encoding, /#{s}/.fixed_encoding?]
+", @"
+[#<Encoding:BINARY (ASCII-8BIT)>, true]
+[#<Encoding:BINARY (ASCII-8BIT)>, true]
+[#<Encoding:US-ASCII>, false]
+[#<Encoding:US-ASCII>, false]
+[#<Encoding:UTF-8>, true]
+[#<Encoding:BINARY (ASCII-8BIT)>, true]
+[#<Encoding:UTF-8>, true]
+");
+        }
+
+        /// <summary>
         /// In extended mode Onigmo skips white space before it reads the next token, so a space is nothing: not an atom of a group's
         /// body ((?:a* )+ warns of its redundant nested '*' as (?:a*)+ does) and no end of the entity a quantifier after it applies to
         /// (a* * is a**, which .NET refused as a nested quantifier). Without /x the space is a character. Expected output is CRuby 4.0's.

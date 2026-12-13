@@ -3878,6 +3878,12 @@ namespace IronRuby.Runtime {
         [Emitted]
         public static RubyRegex/*!*/ CreateRegexM(MutableString str1, RubyEncoding/*!*/ encoding, RubyRegexOptions options, StrongBox<RubyRegex> regexpCache,
             RubyContext/*!*/ context) {
+            // MRI's /#{x}/ starts from an empty literal fragment, as /a#{x}/ starts from "a", and in a
+            // US-ASCII file an ASCII fragment of a regexp is BINARY (reg_fragment_setenc): that is
+            // what makes /#{'\xc2\xa1'}/ there a fixed BINARY regexp, as /a#{'\xc2\xa1'}/ is.
+            if (encoding == RubyEncoding.Ascii && (options & RubyRegexOptions.EncodingMask) == 0) {
+                return CreateRegexLM(String.Empty, str1, RubyEncoding.Binary, options, regexpCache, context);
+            }
             Func<RubyRegex> createRegex = delegate { var fixedEncoding = DynamicRegexEncoding(options, str1); return new RubyRegex(InDynamicRegexEncoding(CreateMutableStringM(str1, encoding), options, fixedEncoding, str1), options); };
             return CreateRegexWorker(options, regexpCache, false, createRegex, context);
         }
