@@ -629,5 +629,36 @@ nil
 nil
 ");
         }
+
+        /// <summary>
+        /// Two threads autoloading two constants of one file: the second thread used to begin its
+        /// autoload after the first had taken it over for the file, and the two then waited for
+        /// each other (CRuby's TestAutoload#test_autoload_same_file [Bug #14742]).
+        /// </summary>
+        public void Autoload_SameFileTwoThreads1() {
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |tmp|
+  path = File.join(tmp, ""ir_autoload_same_file.rb"")
+  File.write(path, ""module IrSameFileFoo; end\nmodule IrSameFileBar; end\n"")
+  values = []
+  100.times do
+    autoload :IrSameFileFoo, path
+    autoload :IrSameFileBar, path
+    t1 = Thread.new { IrSameFileFoo }
+    t2 = Thread.new { IrSameFileBar }
+    values << [t1.value, t2.value].map(&:class)
+    Object.send(:remove_const, :IrSameFileFoo)
+    Object.send(:remove_const, :IrSameFileBar)
+    $LOADED_FEATURES.delete(path)
+  end
+  p values.uniq
+end
+", @"
+[[Module, Module]]
+");
+        }
+
     }
 }

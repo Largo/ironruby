@@ -691,6 +691,7 @@ namespace IronRuby.Tests {
                 Require_FrozenLoadedFeatures1,
                 Load_WrappedMainVisibility1,
                 Autoload_QueryNotInherited1,
+                Autoload_SameFileTwoThreads1,
                 CaseEquals1,
                 CaseEquals2,
                 CaseEquals3,

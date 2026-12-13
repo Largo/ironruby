@@ -1300,7 +1300,9 @@ namespace IronRuby.Runtime {
             lock (_pendingAutoloads) {
                 for (int i = _pendingAutoloads.Count - 1; i >= 0; i--) {
                     RubyModule.AutoloadedConstant autoload;
-                    if (!_pendingAutoloads[i].TryGetTarget(out autoload) || autoload.Loaded) {
+                    // One another thread has begun is still to be taken over: that thread is waiting
+                    // for this file, and this one would otherwise wait for it [Bug #14742].
+                    if (!_pendingAutoloads[i].TryGetTarget(out autoload) || autoload.Loaded && !autoload.IsLoading) {
                         _pendingAutoloads.RemoveAt(i);
                     } else if (autoload.FeatureName == name) {
                         if (candidates == null) {
