@@ -1239,7 +1239,7 @@ namespace IronRuby.Tests {
                 Regexp_LiteralFragments1,
                 Regexp_NoEncodingFixed1,
                 MatchData_GroupNameEncoding1,
-                Regexp_BinaryMatchWarningOnce1,
+                Regexp_BinaryMatchWarning1,
                 String_CapacityPointer1,
                 String_AppendAsBytesOrder1,
                 Pack_BufferIntoItself1,

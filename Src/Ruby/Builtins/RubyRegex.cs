@@ -2350,19 +2350,30 @@ namespace IronRuby.Builtins {
             return scope.GetInnerMostClosureScope().CurrentMatch = (str != null) ? regex.Match(str) : null;
         }
 
-        // set once WarnHistoricalBinaryMatch has warned about this regexp
-        private int _binaryMatchWarned;
+        // The encoding a /n regexp was last matched against with the warning, as MRI's rb_reg_prepare_re keeps the
+        // encoding it last compiled the pattern for; null once it has matched a string in its own (binary) terms.
+        private RubyEncoding _binaryMatchEncoding;
 
         /// <summary>
         /// MRI's rb_reg_prepare_enc: a /n regexp that has not pinned an encoding still matches a
         /// non-ASCII string of another encoding, byte by byte, and warns that it does - once it has
-        /// refused a broken string, which it does first.
+        /// refused a broken string, which it does first. MRI compiles the pattern again for each
+        /// encoding it meets and warns only then: the next match against a string of the same
+        /// encoding is quiet, one of another encoding warns again, and so does the first one after
+        /// an ASCII-only or binary string, which takes the pattern back to binary.
         /// </summary>
         public void WarnHistoricalBinaryMatch(RubyContext/*!*/ context, MutableString/*!*/ str) {
-            // MRI warns about a regexp once: the next match of the same /b../n against a UTF-8 string is quiet
-            if (_binaryMatchWarned == 0 && (_options & RubyRegexOptions.EncodingMask) == RubyRegexOptions.FIXED && !IsFixedEncoding &&
-                str.Encoding != RubyEncoding.Binary && str.Encoding.IsAsciiIdentity && !str.IsAscii() && !str.ContainsInvalidCharacters() &&
-                System.Threading.Interlocked.Exchange(ref _binaryMatchWarned, 1) == 0) {
+            if ((_options & RubyRegexOptions.EncodingMask) != RubyRegexOptions.FIXED || IsFixedEncoding || !str.Encoding.IsAsciiIdentity) {
+                return;
+            }
+            if (str.Encoding == RubyEncoding.Binary || str.IsAscii()) {
+                _binaryMatchEncoding = null;
+                return;
+            }
+            if (str.ContainsInvalidCharacters()) {
+                return;
+            }
+            if (System.Threading.Interlocked.Exchange(ref _binaryMatchEncoding, str.Encoding) != str.Encoding) {
                 context.ReportWarning(String.Format("historical binary regexp match /.../n against {0} string", str.Encoding.Name));
             }
         }

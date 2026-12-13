@@ -171,7 +171,7 @@ Encoding.default_internal = nil
 ");
         }
 
-        public void Regexp_BinaryMatchWarningOnce1() {
+        public void Regexp_BinaryMatchWarning1() {
             TestOutput(@"
 def Warning.warn(message, category: nil) = print(message.sub(/\A.*?warning: /, """"))
 pat = Regexp.new(""b.."", Regexp::NOENCODING)
@@ -182,6 +182,9 @@ p s =~ pat
 pat = Regexp.new(""b.."", Regexp::NOENCODING)
 p s.index(pat)
 p s.scan(Regexp.new(""b.."", Regexp::NOENCODING))
+e = s.encode(""EUC-JP"")
+p [pat =~ e, pat =~ s, pat =~ s, pat =~ e]
+p [pat =~ ""bar"", pat =~ e, pat =~ ""b\xff"".b, pat =~ e]
 ", @"
 historical binary regexp match /.../n against UTF-8 string
 3
@@ -191,7 +194,14 @@ historical binary regexp match /.../n against UTF-8 string
 3
 historical binary regexp match /.../n against UTF-8 string
 [""bar"", ""baz""]
-", 0, 3);
+historical binary regexp match /.../n against EUC-JP string
+historical binary regexp match /.../n against UTF-8 string
+historical binary regexp match /.../n against EUC-JP string
+[3, 3, 3, 3]
+historical binary regexp match /.../n against EUC-JP string
+historical binary regexp match /.../n against EUC-JP string
+[0, 3, nil, 3]
+", 0, 8);
         }
 
         public void String_CapacityPointer1() {
