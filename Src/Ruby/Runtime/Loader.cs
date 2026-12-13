@@ -721,6 +721,9 @@ namespace IronRuby.Runtime {
 
                     bool circular = _unfinishedFiles.ContainsKey(file.Path);
                     claimed = !circular && !AlreadyLoaded(path, files, flags);
+                    if (claimed && file.SourceUnit != null && (flags & LoadFlags.ResolveLoaded) == 0 && LoadedThroughAnotherPath(file.Path)) {
+                        claimed = false;
+                    }
                     if (claimed) {
                         // save path as is, no canonicalization nor combination with an extension or directory:
                         _unfinishedFiles.Add(file.Path, Thread.CurrentThread);
@@ -1481,6 +1484,56 @@ namespace IronRuby.Runtime {
                 }
                 _loadedFiles.Add(path);
             }
+        }
+
+        // The symlink-free path of each feature looked at, and whether any differed from its path.
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string>/*!*/ _featureRealPaths =
+            new System.Collections.Concurrent.ConcurrentDictionary<string, string>(StringComparer.Ordinal);
+        private volatile bool _linkedFeatures;
+
+        private string/*!*/ FeatureRealPath(string/*!*/ path) {
+            return _featureRealPaths.GetOrAdd(path, (p) => {
+                try {
+                    string full = Platform.GetFullPath(p);
+                    FileSystemInfo target = File.ResolveLinkTarget(full, true);
+                    string resolved = (target != null) ? target.FullName : full;
+                    string dir = Path.GetDirectoryName(resolved);
+                    return String.IsNullOrEmpty(dir) ? resolved : Path.Combine(ResolveDirectoryLinks(dir), Path.GetFileName(resolved));
+                } catch (Exception) {
+                    return p;
+                }
+            });
+        }
+
+        /// <summary>
+        /// MRI's require_internal also counts a file as loaded when its realpath is the realpath of
+        /// a feature in $" (vm->loaded_features_realpaths), so one file reached through a symlink
+        /// and through its own path runs once: a require_relative from a file loaded through a
+        /// link resolves against the link's target [Bug #17885]. Only once some feature has been
+        /// found to differ from its realpath are the features' realpaths compared at all.
+        /// </summary>
+        private bool LoadedThroughAnotherPath(string/*!*/ path) {
+            if (Path.DirectorySeparatorChar != '/') {
+                return false;
+            }
+            string real = FeatureRealPath(path);
+            if (real != path) {
+                _linkedFeatures = true;
+            }
+            if (!_linkedFeatures) {
+                return false;
+            }
+            foreach (object feature in GetLoadedFiles()) {
+                var loaded = feature as MutableString;
+                if (loaded == null) {
+                    continue;
+                }
+                string loadedPath = loaded.ToString();
+                if (loadedPath.Length > 0 && loadedPath[0] == '/' && FeatureRealPath(loadedPath) == real) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         private void FileLoaded(MutableString/*!*/ path, LoadFlags flags) {

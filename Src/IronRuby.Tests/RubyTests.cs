@@ -692,6 +692,7 @@ namespace IronRuby.Tests {
                 Load_WrappedMainVisibility1,
                 Autoload_QueryNotInherited1,
                 Autoload_SameFileTwoThreads1,
+                Require_SymlinkRealpath1,
                 CaseEquals1,
                 CaseEquals2,
                 CaseEquals3,

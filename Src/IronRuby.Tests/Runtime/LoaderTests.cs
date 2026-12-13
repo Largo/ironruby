@@ -660,5 +660,38 @@ end
 ");
         }
 
+        /// <summary>
+        /// A file reached through a symlink and through its own path is loaded once: MRI compares
+        /// the realpaths of the features too (CRuby's TestRequire#test_relative_symlink_realpath
+        /// [Bug #17885]).
+        /// </summary>
+        public void Require_SymlinkRealpath1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |tmp|
+  Dir.mkdir(File.join(tmp, ""a""))
+  Dir.mkdir(File.join(tmp, ""b""))
+  File.write(File.join(tmp, ""a"", ""ir_link_a.rb""), 'require_relative ""ir_link_b""')
+  File.write(File.join(tmp, ""a"", ""ir_link_b.rb""), '$ir_link_loads += 1')
+  File.symlink(""../a/ir_link_a.rb"", File.join(tmp, ""b"", ""ir_link_a.rb""))
+  File.symlink(""../a/ir_link_b.rb"", File.join(tmp, ""b"", ""ir_link_b.rb""))
+  $ir_link_loads = 0
+  $:.unshift(File.join(tmp, ""b""))
+  begin
+    p require(""ir_link_b""), require(""ir_link_a""), $ir_link_loads
+  ensure
+    $:.shift
+  end
+end
+", @"
+true
+true
+1
+");
+        }
     }
 }
