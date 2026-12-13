@@ -1785,7 +1785,17 @@ a, b = o.method(:foo).source_location[0], o.method(:bar).source_location[0]
 p a.frozen?, a.equal?(b)
 pr = o.instance_eval 'proc {}', 'generated code'
 p pr.source_location[0].equal?(a)
+o.instance_eval 'define_singleton_method(:baz) {}; define_singleton_method(:qux) {}', 'generated code'
+c, d = o.method(:baz).source_location[0], o.method(:qux).source_location[0]
+p c.frozen?, c.equal?(d), c.equal?(a)
+t, u = 1.method(:times).source_location[0], 2.method(:times).source_location[0]
+p t.frozen?, t.equal?(u)
 ", @"
+true
+true
+true
+true
+true
 true
 true
 true

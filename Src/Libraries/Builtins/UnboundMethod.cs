@@ -412,7 +412,7 @@ namespace IronRuby.Builtins {
             var lambdaInfo = info as RubyLambdaMethodInfo;
             if (lambdaInfo != null && lambdaInfo.Lambda.Dispatcher.SourcePath != null && !MethodReflection.IsPreludeMethod(lambdaInfo)) {
                 return new RubyArray(2) {
-                    lambdaInfo.Context.EncodePath(lambdaInfo.Lambda.Dispatcher.SourcePath),
+                    SourcePath(lambdaInfo.Context, lambdaInfo.Lambda.Dispatcher.SourcePath),
                     lambdaInfo.Lambda.Dispatcher.SourceLine
                 };
             }
@@ -424,7 +424,7 @@ namespace IronRuby.Builtins {
                 string mriFile;
                 int mriLine;
                 if (InternalMethods.SourceFiles.TryGetValue(key, out mriFile) && InternalMethods.SourceLines.TryGetValue(key, out mriLine)) {
-                    return new RubyArray(2) { owner.Context.EncodePath(mriFile), mriLine };
+                    return new RubyArray(2) { SourcePath(owner.Context, mriFile), mriLine };
                 }
             }
 
