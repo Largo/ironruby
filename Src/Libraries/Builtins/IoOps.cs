@@ -3301,7 +3301,17 @@ namespace IronRuby.Builtins {
                     }
                     if (next < low || next > high) {
                         if (keepPrefix) {
-                            // the byte goes with the sequence it breaks, which a converter then gives back to be read again
+                            // the byte goes with the sequence it breaks, which a converter then gives back to be read again;
+                            // one that is not ASCII brings the character it starts along, so that a converter that replaces
+                            // the broken sequence (invalid: :replace) does not take that character for one the end of its
+                            // input cut short ("\xE3\x81" followed by "\xC3\xA9" is "\uFFFD\u00E9", as MRI reads it)
+                            if (next >= 0x80) {
+                                byte[] following = ReadCharacter(self, (byte)next, encoding, keepPrefix: true).ToByteArray();
+                                byte[] unit = new byte[count + following.Length];
+                                Buffer.BlockCopy(bytes, 0, unit, 0, count);
+                                Buffer.BlockCopy(following, 0, unit, count, following.Length);
+                                return MutableString.CreateBinary(unit, encoding);
+                            }
                             bytes[count++] = (byte)next;
                             break;
                         }

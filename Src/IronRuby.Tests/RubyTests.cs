@@ -1223,6 +1223,7 @@ namespace IronRuby.Tests {
                 File_FnMatchIncompatibleEncoding1,
                 File_FnMatchBinaryPattern1,
                 File_PathKeepsOpenedBytes1,
+                IO_GetcReplaceBrokenSequence1,
                 Signal_ListKeysInterned1,
                 IO_ReadpartialBuffered1,
                 IO_ReadBufferLocked1,

@@ -2176,6 +2176,32 @@ end
         }
 
         /// <summary>
+        /// A converting #getc with invalid: :replace replaces a UTF-8 sequence that a byte breaks off and reads the
+        /// character that byte starts whole, not as a sequence the end of the input cut short. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void IO_GetcReplaceBrokenSequence1() {
+            TestOutput(@"
+require 'ruby4'
+require 'tempfile'
+Tempfile.create(""getc"") do |t|
+  [""\xE3\x81\xC3\xA9x"", ""\xE3\x81ax"", ""\xE3\x81\xE3\x81a"", ""\xE3\x81\xC3""].each do |s|
+    File.binwrite(t.path, s.b)
+    File.open(t.path, ""r:UTF-8:UTF-16LE"", invalid: :replace) { |f| a = []; while c = f.getc; a << c.encode(""UTF-8"").ord; end; p a }
+  end
+  File.binwrite(t.path, ""\xE3\x81\xC3\xA9"".b)
+  File.open(t.path, ""r:UTF-8:UTF-16LE"") { |f| begin; f.getc; rescue => e; p e.message; end; p f.getc.encode(""UTF-8"").ord }
+end
+", @"
+[65533, 233, 120]
+[65533, 97, 120]
+[65533, 65533, 97]
+[65533, 65533]
+""\""\\xE3\\x81\"" followed by \""\\xC3\"" on UTF-8""
+233
+");
+        }
+
+        /// <summary>
         /// Signal.list's names are the interned frozen strings, the same objects on every call
         /// (CRuby's TestSignal#test_signal_list_dedupe_keys).
         /// </summary>
