@@ -1029,7 +1029,7 @@ sdc = SDCall.new; sdout = []
 3000.times do |i|
   s = (i % 50 == 49) ? SDStr.new("t") : "s"
   x = (i == 45 || i == 301) ? 7 : "x"
-  row = [(sdc.cat(s, x) rescue :typeerr), sdc.idx([1, 2, 3], i % 4), (sdc.idx({1 => :h}, 1) if i % 97 == 0),
+  row = [(begin; sdc.cat(s, x); rescue => e; e.class.inspect; end), sdc.idx([1, 2, 3], i % 4), (sdc.idx({1 => :h}, 1) if i % 97 == 0),
          sdc.len(i % 61 == 0 ? [1, 2] : "abc"), sdc.scoped([1, 2, 3], [2, 3, i % 4]), sdc.kw({a: i}, i.even? ? :a : :b)]
   sdout << [i, row] if i % 37 == 0 || (i > 30 && i < 50) || (i > 199 && i < 206) || (i > 298 && i < 304) || (i > 1998 && i < 2004) || (i > 2000 && i < 2200 && i % 50 == 49)
   case i

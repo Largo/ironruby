@@ -629,14 +629,19 @@ obj.f");
                         var site = (t % 2 == 0) ? shared : CallSite<Func<CallSite, object, object>>.Create(binder);
                         threads[t] = new System.Threading.Thread(() => {
                             start.SignalAndWait();
-                            for (int i = 0; i < 3000; i++) {
-                                int before = System.Threading.Volatile.Read(ref phase);
-                                string result = site.Target(site, str).ToString();
-                                int after = System.Threading.Volatile.Read(ref phase);
-                                string expected = (before == after) ? (before == 2 ? "X" : before % 4 == 0 ? "Ab" : null) : null;
-                                if (expected != null && result != expected || result != "X" && result != "Ab") {
-                                    failure = String.Format("phase {0}..{1}: {2}", before, after, result);
+                            // an exception a call throws is reported after the join, by the test's thread: unhandled on this one, it would end the process
+                            try {
+                                for (int i = 0; i < 3000; i++) {
+                                    int before = System.Threading.Volatile.Read(ref phase);
+                                    string result = site.Target(site, str).ToString();
+                                    int after = System.Threading.Volatile.Read(ref phase);
+                                    string expected = (before == after) ? (before == 2 ? "X" : before % 4 == 0 ? "Ab" : null) : null;
+                                    if (expected != null && result != expected || result != "X" && result != "Ab") {
+                                        failure = String.Format("phase {0}..{1}: {2}", before, after, result);
+                                    }
                                 }
+                            } catch (Exception e) {
+                                failure = e.ToString();
                             }
                         });
                         threads[t].Start();
