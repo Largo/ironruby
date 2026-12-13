@@ -2640,11 +2640,13 @@ p((""ok"".scrub(BasicObject.new) { ""?"" } rescue $!), (""ok"".scrub(n) { ""?"" 
             TestOutput(@"
 p %w[a (a)\1 (?=(a)) (?!(a)) (?=a) (?<=(a)) (?>(a)) (?~a) (?<x>a)\g<x> (?=(?:a)) (a)(?(1)a|b) (?=(?<x>a)) [(]a (?=[(]a) (?=\(a) (?>a(?:b))(c)].map { |s| Regexp.linear_time?(s) }
 p Regexp.linear_time?(/(?=(a))/), Regexp.linear_time?(/(?<=(a))/)
+p %w[(a)*+ (a)?+ (a)++ (?:(a))*+ (?:(a)b)?+ (?<x>a)*+ (a)*+? (a)*? (a){2}+ (?:a|b)++ (?:a)*+(b) a*+].map { |s| Regexp.linear_time?(s) }
 Regexp.linear_time?(Regexp.allocate) rescue p $!
 ", @"
 [true, false, false, false, true, true, false, false, false, true, false, false, true, true, true, true]
 false
 true
+[false, false, false, false, false, false, false, true, true, true, true, true]
 #<TypeError: uninitialized Regexp>
 ");
         }

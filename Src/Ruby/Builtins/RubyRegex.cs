@@ -1412,7 +1412,8 @@ namespace IronRuby.Builtins {
         /// decides it (Regexp.linear_time?): not with a back reference, a subexpression call, a
         /// conditional or an absent operator, nor with a capture group inside a look-ahead or an
         /// atomic group, whose captures the match cache cannot replay. A capture inside a
-        /// look-behind is fine: (?<=(a)) is linear and (?=(a)) is not.
+        /// look-behind is fine: (?<=(a)) is linear and (?=(a)) is not. A possessive quantifier is
+        /// an atomic group too: (a)*+ and (?:(a)b)?+ are not linear, (?:ab)*+ and (a)*?+ are.
         /// </summary>
         public static bool IsLinearTime(MutableString/*!*/ pattern) {
             if (HasBackReference(pattern)) {
@@ -1421,6 +1422,8 @@ namespace IronRuby.Builtins {
             int length = pattern.GetCharCount();
             // for each open group, whether a capture inside it makes the pattern non-linear
             var guarded = new List<bool>();
+            // for each open group, whether it is or holds a capture group
+            var captures = new List<bool>();
             int guards = 0;
             for (int i = 0; i < length; i++) {
                 char c = pattern.GetChar(i);
@@ -1455,14 +1458,28 @@ namespace IronRuby.Builtins {
                         return false;
                     }
                     guarded.Add(guard);
+                    captures.Add(capture);
                     if (guard) {
                         guards++;
                     }
                 } else if (c == ')' && guarded.Count > 0) {
-                    if (guarded[guarded.Count - 1]) {
+                    int last = guarded.Count - 1;
+                    if (guarded[last]) {
                         guards--;
                     }
-                    guarded.RemoveAt(guarded.Count - 1);
+                    bool hasCapture = captures[last];
+                    guarded.RemoveAt(last);
+                    captures.RemoveAt(last);
+                    if (hasCapture) {
+                        if (last > 0) {
+                            captures[last - 1] = true;
+                        }
+                        // a possessive quantifier: "*+", "++" or "?+" right after the group
+                        char q = i + 1 < length ? pattern.GetChar(i + 1) : '\0';
+                        if ((q == '*' || q == '+' || q == '?') && i + 2 < length && pattern.GetChar(i + 2) == '+') {
+                            return false;
+                        }
+                    }
                 }
             }
             return true;
