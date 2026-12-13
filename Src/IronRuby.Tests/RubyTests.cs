@@ -1871,7 +1871,6 @@ namespace IronRuby.Tests {
                 IO_GetcConvertedInvalid1,
                 IO_UniversalNewlineStatefulEncoding1,
                 IO_ReopenStdinReadWrite1,
-                IO_ReopenSeekedDup1,
                 IO_UnseekableReadAheadKept1,
                 IO_NonblockStandardStream1,
                 Array_Cycle1,

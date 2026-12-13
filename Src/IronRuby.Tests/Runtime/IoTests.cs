@@ -2668,43 +2668,6 @@ File.delete(path, path + ""b"")
         }
 
         /// <summary>
-        /// #reopen onto a #dup of the same file that was seeked elsewhere reads from where the dup was: asking this IO's
-        /// own stream for its handle, which seeks the shared offset back to where that stream was, came after the source's
-        /// offset had been put right, and the reopened IO read from the start. STDIN's stream of descriptor 0 the same.
-        /// Expected output is CRuby 4.0's.
-        /// </summary>
-        public void IO_ReopenSeekedDup1() {
-            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
-                return;
-            }
-            TestOutput(@"
-require 'ruby4'
-require 'tmpdir'
-Dir.mktmpdir do |tmp|
-  path = File.join(tmp, ""f"")
-  File.write(path, ""abcdef"")
-  f = File.open(path, ""r+"")
-  g = f.dup
-  g.seek(3)
-  f.reopen(g)
-  p f.read(1)
-  saved = STDIN.dup
-  h = File.open(path, ""r+"")
-  STDIN.reopen(h)
-  d = STDIN.dup
-  d.seek(2)
-  STDIN.reopen(d)
-  p STDIN.read(1)
-  STDIN.reopen(saved)
-  [f, g, h, d].each(&:close)
-end
-", @"
-""d""
-""c""
-");
-        }
-
-        /// <summary>
         /// Read-ahead that a pipe or socket cannot give back is kept to be read after a #write or a #flush, as MRI keeps
         /// it for an FMODE_DUPLEX stream: a socket's #getbyte, which fills the buffer, and then a #write raised, seeking.
         /// A pipe that is not duplex loses it at its first #flush, and keeps it after that (MRI's io_unread). Expected

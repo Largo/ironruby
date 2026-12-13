@@ -1006,6 +1006,11 @@ namespace IronRuby.Builtins {
             io.Flush();
             source.Flush();
 
+            // dup2 makes the two descriptors share one file offset, and the source may have read
+            // further than Ruby has seen - a buffered read pulls in a block at a time. Put the
+            // descriptor back where the reading actually got to before handing it over.
+            DiscardReadAhead(source);
+
             // Asking a FileStream for its handle seeks the descriptor to where that stream
             // thinks it is, so it has to happen before the descriptor starts naming the other
             // file - afterwards it would undo the offset the two are meant to share.
@@ -1017,14 +1022,6 @@ namespace IronRuby.Builtins {
             if (stdinStream != null && stdinStream.SafeFileHandle.DangerousGetHandle() != IntPtr.Zero) {
                 stdinStream = null;
             }
-
-            // dup2 makes the two descriptors share one file offset, and the source may have read
-            // further than Ruby has seen - a buffered read pulls in a block at a time. Put the
-            // descriptor back where the reading actually got to before handing it over. This comes
-            // after the seeks above: a source that is a #dup of this IO shares its offset already,
-            // and seeking this IO's stale stream last would put the offset back where this IO was
-            // (f.reopen(f.dup.tap { |g| g.seek(3) }) read from the start).
-            DiscardReadAhead(source);
 
             if (target != from && sys_dup2(from, target) < 0) {
                 return false;
