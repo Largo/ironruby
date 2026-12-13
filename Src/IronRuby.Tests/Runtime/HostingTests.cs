@@ -1525,6 +1525,20 @@ end
         }
 
         /// <summary>
+        /// A #! line's -s counts before a switch that takes the rest of the word (`#!ruby -si.bak`, `-sKu`) as alone or among
+        /// flags, and an "s" inside such a switch's argument (`-i.bs`, `-xs`, `-W:s`) is no -s; checked with CRuby 4.0, which
+        /// sets $foo from `-foo=bar` for each of the first and leaves it in ARGV for the others.
+        /// </summary>
+        public void ShebangScriptSwitches1() {
+            foreach (string sw in new[] { "-s", "-ws", "-si.bak", "-lsi", "-Kus", "-sKu", "-W1s", "-Ws" }) {
+                Assert(IronRuby.Hosting.RubyCommandLine.ShebangHasScriptSwitches("#!/usr/bin/ruby " + sw), sw);
+            }
+            foreach (string sw in new[] { "-w", "-i.bs", "-xs", "-W:deprecated", "-Ks", "-pi" }) {
+                Assert(!IronRuby.Hosting.RubyCommandLine.ShebangHasScriptSwitches("#!/usr/bin/ruby " + sw), sw);
+            }
+        }
+
+        /// <summary>
         /// A feature --enable or --disable sets on the command line keeps that setting over RUBYOPT's (MRI's FEATURE_SET_RESTORE
         /// in process_options), --enable=all and --disable=all included; one the command line does not name takes RUBYOPT's
         /// (CRuby's TestRubyOptions#test_frozen_string_literal).

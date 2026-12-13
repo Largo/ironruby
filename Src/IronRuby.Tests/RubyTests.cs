@@ -1932,6 +1932,7 @@ namespace IronRuby.Tests {
                 HostingSearchSwitch2,
                 ScriptLineSwitches1,
                 StdinShebang1,
+                ShebangScriptSwitches1,
                 HostingRubyOptFeatures1,
                 ScriptLineSwitches2,
                 String_CompareInverse1,
