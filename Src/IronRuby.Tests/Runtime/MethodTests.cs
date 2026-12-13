@@ -545,6 +545,9 @@ obj.f");
         /// (the compile never starts), the dispatcher answers for good and still misses a receiver of another class.
         /// </summary>
         public void LibraryDispatcherSpent1() {
+            // /noadaptive binds every call past the dispatchers by compiling its rule (RubyMetaBinder.BindDelegate): no call is hot there
+            if (_driver.NoAdaptiveCompilation) { return; }
+
             int saved = LibraryDispatcher.BudgetOverride;
             bool savedBridge = RubyCallAction.DispatchWhileCompiling, savedHold = LibraryDispatcher.HoldCompiledRules;
             var savedSchedule = LibraryDispatcher.ScheduleCompile;

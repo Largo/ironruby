@@ -1015,7 +1015,8 @@ p [tbt.isa(nil), tbt.caseeq(2**70), tbt.insof(1.5), tbt.nilq(nil)]
 # the background (RubyCallAction.BindWhileCompiling); IR_SPENT_DISPATCHER=hold never lets the compiled rule land, =0 interprets
 # the rule as before. Run hot, right after the calls turn hot (the budget is 32 calls in a method) and later: the method
 # redefined and restored, arguments of other types, a receiver of a subclass that later gets a method of its own and loses
-# it, a library method replaced by a Ruby one, and four threads on two sites.
+# it, a library method replaced by a Ruby one and, long after the method JIT took the calls, restored, and four threads on
+# two sites.
 class SDStr < String; end
 class SDCall
   def cat(s, x) = s + x
@@ -1025,12 +1026,12 @@ class SDCall
   def kw(h, k) = h.fetch(k, :dflt)
 end
 sdc = SDCall.new; sdout = []
-600.times do |i|
+3000.times do |i|
   s = (i % 50 == 49) ? SDStr.new("t") : "s"
   x = (i == 45 || i == 301) ? 7 : "x"
   row = [(sdc.cat(s, x) rescue :typeerr), sdc.idx([1, 2, 3], i % 4), (sdc.idx({1 => :h}, 1) if i % 97 == 0),
          sdc.len(i % 61 == 0 ? [1, 2] : "abc"), sdc.scoped([1, 2, 3], [2, 3, i % 4]), sdc.kw({a: i}, i.even? ? :a : :b)]
-  sdout << [i, row] if i % 37 == 0 || (i > 30 && i < 50) || (i > 199 && i < 206) || (i > 298 && i < 304)
+  sdout << [i, row] if i % 37 == 0 || (i > 30 && i < 50) || (i > 199 && i < 206) || (i > 298 && i < 304) || (i > 1998 && i < 2004) || (i > 2000 && i < 2200 && i % 50 == 49)
   case i
   when 40 then class String; alias_method :__sd_plus, :+; def +(o) = :redef; end
   when 42 then class String; alias_method :+, :__sd_plus; end
@@ -1039,7 +1040,8 @@ sdc = SDCall.new; sdout = []
   when 200 then class SDStr; def +(o) = [:sd, o]; end
   when 250 then class Integer; alias_method :__sd_and, :&; end; class Array; def &(o) = :amp; end
   when 400 then class SDStr; remove_method :+; end
-  when 450 then class Hash; def fetch(*) = :hfetch; end
+  when 450 then class Hash; alias_method :__sd_fetch, :fetch; def fetch(*) = :hfetch; end
+  when 2000 then class Hash; alias_method :fetch, :__sd_fetch; end; class SDStr; def +(o) = [:late, o]; end
   end
 end
 sdout.each { |r| p r }
