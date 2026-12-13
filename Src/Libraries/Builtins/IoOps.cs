@@ -2303,10 +2303,17 @@ namespace IronRuby.Builtins {
             if (bytes == 0) {
                 return buffer;
             }
-            if (self.GetReadableStream().DataBuffered) {
-                // MRI's buffer would hold whatever the descriptor had ready - #getc and #ungetc
-                // leave only a byte or so in this one - so what is ready is read on top of it.
-                // With bytes in hand this never raises "would block".
+            var stream = self.GetReadableStream();
+            if (stream.HoldsWhatMriBuffers) {
+                // MRI's io_getpartial answers what its buffer holds (read_buffered_data) and
+                // reads nothing more: after #gets the rest of what the descriptor had is here,
+                // and what was written after it stays in the pipe for the next read.
+                return self.AppendAvailableBytes(buffer, bytes) == 0 ? null : buffer;
+            }
+            if (stream.DataBuffered) {
+                // Only bytes pushed back into a file's buffer by #ungetc: MRI's would hold the
+                // file's next block besides, so what is there is read on top of them. With bytes
+                // in hand this never raises "would block".
                 return ReadOnceWithoutWaiting(self, bytes, buffer);
             }
             return self.AppendAvailableBytes(buffer, bytes) == 0 ? null : buffer;
@@ -2369,10 +2376,13 @@ namespace IronRuby.Builtins {
             // for the rest.
             int buffered = 0;
             if (stream.DataBuffered) {
+                // What MRI's buffer holds is all its read_buffered_data answers (#gets then
+                // #read_nonblock); after only an #ungetc into a file's, its buffer would hold more.
+                bool readAhead = stream.HoldsWhatMriBuffers;
                 Empty();
                 buffered = io.AppendAvailableBytes(buffer, count);
                 count -= buffered;
-                if (count == 0) {
+                if (count == 0 || readAhead) {
                     return buffer;
                 }
             }

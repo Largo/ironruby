@@ -1997,5 +1997,49 @@ true
 true
 ");
         }
+
+        /// <summary>
+        /// #readpartial and #read_nonblock answer only what the read buffer holds when it holds
+        /// something, and a look-ahead of a pipe (#getc, #eof?) fills the buffer with what the
+        /// pipe has, as MRI's io_fillbuf does (CRuby's TestReadPartial#test_with_stdio).
+        /// </summary>
+        public void IO_ReadpartialBuffered1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+r, w = IO.pipe
+w << ""abc\ndef\n""
+p r.gets
+w << ""ghi\n""
+p r.readpartial(2)
+p r.readpartial(4096)
+p r.getc
+w << ""jkl""
+p r.readpartial(100)
+w << ""mn""
+p r.eof?
+w << ""op""
+p r.read_nonblock(100)
+w << ""qr""
+p r.getc
+r.ungetc(""Z"")
+w << ""st""
+p r.readpartial(100)
+p r.readpartial(100)
+", @"
+""abc\n""
+""de""
+""f\n""
+""g""
+""hi\n""
+false
+""jklmn""
+""o""
+""Zpqr""
+""st""
+");
+        }
     }
 }
