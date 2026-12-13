@@ -672,10 +672,14 @@ module UsesNoPlus
   (""a"".upcase rescue p($!.class))
 end
 p((Module.new { refine(String) { undef_method :nope } } rescue $!.class))
+p((Module.new { refine(String) { undef_method :upcase; undef_method :upcase } } rescue $!.class))
+p((Module.new { refine(String) { def upcase; end; undef_method :upcase; undef_method :upcase } } rescue $!.class))
 ", @"
 ""ab""
 NoMethodError
 NoMethodError
+NameError
+NameError
 NameError
 ");
         }
