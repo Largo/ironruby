@@ -718,7 +718,8 @@ namespace IronRuby.Builtins {
         /// MRI does not preprocess a UTF-16 or UTF-32 pattern, and Onigmo reads \x{H...} in it as the code point
         /// (ONIG_SYN_OP_ESC_X_BRACE_HEX8), in a class too: Regexp.new("\\x{1F600}".encode("UTF-16LE")) matches the emoji.
         /// A surrogate or a value past U+10FFFF is no character, "invalid code point value". The escape is passed on as
-        /// \u{H...}, which means the same thing. A (?#...) comment is left alone.
+        /// \u{H...}, which means the same thing. Comments are left alone, as in DecodeByteEscapes: a (?#...) group,
+        /// which ends at the first ) not escaped, and in extended mode a # up to the end of the line.
         /// </summary>
         private string/*!*/ DecodeCodePointEscapes(string/*!*/ source) {
             if (source.IndexOf("\\x{", StringComparison.Ordinal) < 0) {
@@ -727,18 +728,16 @@ namespace IronRuby.Builtins {
             StringBuilder result = null;
             int copied = 0;
             int classDepth = 0;
+            bool extended = (_options & RubyRegexOptions.Extended) != 0;
+            var groups = new Stack<bool>();
             int i = 0;
             while (i < source.Length) {
                 char c = source[i];
-                if (c == '[') {
-                    classDepth++;
-                } else if (c == ']' && classDepth > 0) {
-                    classDepth--;
-                } else if (c == '(' && classDepth == 0 && i + 2 < source.Length && source[i + 1] == '?' && source[i + 2] == '#') {
-                    int j = source.IndexOf(')', i);
-                    i = j < 0 ? source.Length : j + 1;
+                if (c != '\\') {
+                    i = SkipNonEscape(source, i, ref extended, groups, ref classDepth);
                     continue;
-                } else if (c == '\\' && i + 2 < source.Length && source[i + 1] == 'x' && source[i + 2] == '{') {
+                }
+                if (i + 2 < source.Length && source[i + 1] == 'x' && source[i + 2] == '{') {
                     int j = i + 3;
                     long value = 0;
                     while (j < source.Length && j - (i + 3) < 9 && Tokenizer.ToDigit(source[j]) < 16) {
@@ -754,11 +753,8 @@ namespace IronRuby.Builtins {
                         i = copied = j + 1;
                         continue;
                     }
-                } else if (c == '\\') {
-                    i += 2;
-                    continue;
                 }
-                i++;
+                i += 2;
             }
             if (result == null) {
                 return source;

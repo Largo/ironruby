@@ -29,6 +29,8 @@ namespace IronRuby.Tests {
   [""\\x{D801}"", ""a\\x{110000}"", ""[\\x{DC00}]""].each do |src|
     begin; Regexp.new(src.encode(enc)); rescue RegexpError => e; p e.class; end
   end
+  p Regexp.new('(?#\)\x{110000})a'.encode(enc)).match?(""xa"".encode(enc))
+  p Regexp.new(""# \\x{110000}\na"".encode(enc), Regexp::EXTENDED).match?(""xa"".encode(enc))
 end
 $VERBOSE = nil
 re = Regexp.new('(?:[](?#\x{7FFFFFFF})])')
@@ -48,6 +50,8 @@ true
 RegexpError
 RegexpError
 RegexpError
+true
+true
 #<Encoding:UTF-32BE>
 true
 true
@@ -56,6 +60,8 @@ true
 RegexpError
 RegexpError
 RegexpError
+true
+true
 ""(?-mix:[](?#\\x{7FFFFFFF})])""
 ""(?:[](?#\\x{7FFFFFFF})])""
 1
