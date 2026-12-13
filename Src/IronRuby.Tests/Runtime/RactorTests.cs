@@ -770,5 +770,36 @@ LoadError: cannot load such file -- ir_no_such_feature_x
 ArgumentError: can not isolate a Proc because it accesses outer variables (s).
 ");
         }
+
+        /// <summary>
+        /// A TracePoint enabled in a Ractor sees only the events of that Ractor's threads, as MRI keeps hooks per Ractor
+        /// (rb_ractor_hooks): each Ractor's counts its own five calls, and the main Ractor's its own two.
+        /// </summary>
+        public void Ractor_TracePointLocal1() {
+            TestOutput(@"
+Warning[:experimental] = false
+def foo = nil
+outer = 0
+outer_tp = TracePoint.new(:call) { |tp| outer += 1 if tp.method_id == :foo }
+outer_tp.enable
+rs = 3.times.map do
+  Ractor.new do
+    inner = 0
+    tp = TracePoint.new(:call) { |t| inner += 1 if t.method_id == :foo }
+    tp.enable
+    5.times { foo }
+    tp.disable
+    inner
+  end
+end
+p rs.map(&:value)
+2.times { foo }
+outer_tp.disable
+p outer
+", @"
+[5, 5, 5]
+2
+");
+        }
     }
 }

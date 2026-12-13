@@ -133,9 +133,9 @@ namespace IronRuby.Builtins {
                         scope.RubyContext, "call",
                         new RubyCallSignature(1, RubyCallFlags.HasScope | RubyCallFlags.HasImplicitSelf |
                             RubyCallFlags.HasSplattedArgument | RubyCallFlags.HasBlock |
-                            // an interop call: the Method#call rule leaves out the frame of Method#call, which MRI's proc of a
-                            // method has none of (MethodCallFrames)
-                            RubyCallFlags.IsInteropCall)
+                            // the Method#call rule leaves out the frame of Method#call, which MRI's proc of a method has none of
+                            // (MethodCallFrames)
+                            RubyCallFlags.IsInteropCall | RubyCallFlags.HidesMethodCallFrame)
                     )
                 );
 

@@ -131,6 +131,7 @@ namespace IronRuby.StandardLibrary.StringIO {
         /// same way #gets takes its chomp:.
         /// </summary>
         [RubyConstructor]
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public static StringIO/*!*/ Create(ConversionStorage<IDictionary<object, object>>/*!*/ toHash,
             ConversionStorage<int?>/*!*/ toInt, ConversionStorage<MutableString>/*!*/ toStr,
             BlockParam block, RubyClass/*!*/ self,

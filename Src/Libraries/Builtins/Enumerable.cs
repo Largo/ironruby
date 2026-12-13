@@ -576,7 +576,28 @@ namespace IronRuby.Builtins {
 
         #region entries, to_a
 
+        // MRI defines to_a and entries with one C function, and names the frame by the name called: a method of its own for
+        // each name (see SameRubyMethodAttribute)
         [RubyMethod("entries")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        [SameRubyMethod("ToArray")]
+        public static RubyArray/*!*/ ToArrayCalledEntries(CallSiteStorage<EachSite>/*!*/ each, object self) {
+            // not a tail call, which would leave this frame out
+            RubyArray result = ToArray(each, self);
+            GC.KeepAlive(self);
+            return result;
+        }
+
+        [RubyMethod("entries")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        [SameRubyMethod("ToArray")]
+        [ReceivesKeywords]
+        public static RubyArray/*!*/ ToArrayCalledEntries(CallSiteStorage<EachSiteN>/*!*/ each, object self, params object[] args) {
+            RubyArray result = ToArray(each, self, args);
+            GC.KeepAlive(self);
+            return result;
+        }
+
         [RubyMethod("to_a")]
         public static RubyArray/*!*/ ToArray(CallSiteStorage<EachSite>/*!*/ each, object self) {
             RubyArray data = new RubyArray();
@@ -589,7 +610,6 @@ namespace IronRuby.Builtins {
             return data;
         }
 
-        [RubyMethod("entries")]
         [RubyMethod("to_a")]
         [ReceivesKeywords]
         public static RubyArray/*!*/ ToArray(CallSiteStorage<EachSiteN>/*!*/ each, object self, params object[] args) {

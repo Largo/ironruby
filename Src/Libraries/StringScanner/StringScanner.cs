@@ -119,6 +119,7 @@ namespace IronRuby.StandardLibrary.StringScanner {
         }
 
         [RubyConstructor]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static StringScanner/*!*/ Create(RubyClass/*!*/ self, [DefaultProtocol, NotNull]MutableString/*!*/ scan,
             [Optional]object options) {
 

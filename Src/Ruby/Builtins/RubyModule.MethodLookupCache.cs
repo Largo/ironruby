@@ -103,9 +103,13 @@ namespace IronRuby.Builtins {
         public CachedMethodLookup/*!*/ GetMethodLookup(string/*!*/ name, out int version) {
             var table = Volatile.Read(ref _methodLookups);
             CachedMethodLookup entry;
-            if (table != null && table.Version == Version.Method && table.Entries.TryGetValue(name, out entry)) {
-                version = table.Version;
-                return entry;
+            if (table != null) {
+                int current = Version.Method;
+                if (table.Entries.TryGetValue(name, out entry) &&
+                    (table.Version == current || _CarryLookups && IsUnchangedSince(table.Version, current, name))) {
+                    version = current;
+                    return entry;
+                }
             }
 
             // A singleton class that finds what its superclass finds for every name it has no entry for (see InheritedLookups):
@@ -146,6 +150,35 @@ namespace IronRuby.Builtins {
                     }
                 }
 
+                // The entries of the table of an earlier version, if the class moved on from it by definitions or removals of the methods
+                // of a name each: every other entry resolves the same at this version (see NamedChange). A method defined and removed again
+                // and again, with lookups in between, emptied the cache at every change.
+                var table = _methodLookups;
+                Dictionary<string, CachedMethodLookup> carried = null;
+                if (_CarryLookups && table != null && table.Version != version && IsClass && Context.MethodTableInitializationDepth == 0 &&
+                    table.Entries.Count < MaxCachedMethodLookups) {
+                    var last = _lastNamedChange;
+                    var change = (last != null && last.To == version) ? last : null;
+                    while (change != null && change.From != table.Version) {
+                        change = change.Previous;
+                    }
+                    if (change != null) {
+                        carried = new Dictionary<string, CachedMethodLookup>(table.Entries, StringComparer.Ordinal);
+                        for (var c = last; ; c = c.Previous) {
+                            carried.Remove(c.Name);
+                            if (c == change) {
+                                break;
+                            }
+                        }
+                        CachedMethodLookup kept;
+                        if (carried.TryGetValue(name, out kept)) {
+                            Volatile.Write(ref _methodLookups, new MethodLookupTable(version, carried));
+                            publishedVersion = version;
+                            return kept;
+                        }
+                    }
+                }
+
                 var entry = ResolveMethodLookupNoLock(name);
 
                 // Not while a library method table is being populated: its methods go in without the
@@ -154,9 +187,10 @@ namespace IronRuby.Builtins {
                     return entry;
                 }
 
-                var table = _methodLookups;
                 Dictionary<string, CachedMethodLookup> entries;
-                if (table == null || table.Version != version) {
+                if (carried != null) {
+                    entries = carried;
+                } else if (table == null || table.Version != version) {
                     entries = new Dictionary<string, CachedMethodLookup>(StringComparer.Ordinal);
                 } else if (table.Entries.Count >= MaxCachedMethodLookups) {
                     // Not filed. A method found is registered for invalidation all the same (InvalidateSitesOnOverride),
@@ -180,6 +214,31 @@ namespace IronRuby.Builtins {
                 return entry;
             }
         }
+
+        /// <summary>
+        /// Whether the class moved from method version <paramref name="from"/> to <paramref name="to"/> by definitions and removals of
+        /// methods of other names than <paramref name="name"/> only (see NamedChange): a lookup of the name made at the one answers the
+        /// same at the other. Lock-free: the version is bumped before the change that took it there is published, so a chain read that
+        /// does not end at <paramref name="to"/> answers false.
+        /// </summary>
+        private bool IsUnchangedSince(int from, int to, string/*!*/ name) {
+            var change = Volatile.Read(ref _lastNamedChange);
+            if (change == null || change.To != to) {
+                return false;
+            }
+            for (; change != null; change = change.Previous) {
+                if ((object)change.Name == (object)name || change.Name == name) {
+                    return false;
+                }
+                if (change.From == from) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // IR_LOOKUP_CARRY=0: a new method version of a class starts its lookup cache empty, whatever changed.
+        private static readonly bool _CarryLookups = Environment.GetEnvironmentVariable("IR_LOOKUP_CARRY") != "0";
 
         // IR_SINGLETON_LOOKUP=0: a singleton class's lookups are filed in its own cache as any class's (see InheritedLookups).
         private static readonly bool _InheritLookups = Environment.GetEnvironmentVariable("IR_SINGLETON_LOOKUP") != "0";

@@ -556,14 +556,22 @@ namespace IronRuby.Builtins {
         }
 
         [RubyConstructor]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static RubyTime/*!*/ Create(RubyContext/*!*/ context, RubyClass/*!*/ self) {
-            return NowInternal(context, self, null);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            RubyTime kept = NowInternal(context, self, null);
+            GC.KeepAlive(context);
+            return kept;
         }
 
         [RubyConstructor]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static RubyTime/*!*/ Create(RubyContext/*!*/ context, RubyClass/*!*/ self, [NotNull]params object[]/*!*/ args) {
-            return CreateFromComponents(context, self, args);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            RubyTime kept = CreateFromComponents(context, self, args);
+            GC.KeepAlive(context);
+            return kept;
         }
 
         // Reinitialization. Not called when a factory/non-default ctor is called.

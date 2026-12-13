@@ -1689,5 +1689,247 @@ require 'ruby4'
 1
 ");
         }
+
+        /// <summary>
+        /// Integer identity as CRuby's: a Bignum (a BigInteger) is an object, equal? only to itself as its object_id says; an Integer
+        /// of Fixnum range that an Int32 does not hold (an Int64) has the id 2n + 1, as every Fixnum has.
+        /// </summary>
+        public void Integer_Identity1() {
+            TestOutput(@"
+a = 2**100; b = 2**100; c = a
+p [a.equal?(b), a.equal?(c), a.equal?(a), (2**100).equal?(2**100), a.object_id == b.object_id, a.object_id == c.object_id, [a].first.equal?(a)]
+x = 2**40; y = 2**40; m = 2**62 - 1; n = -(2**62)
+p [x.equal?(y), x.object_id == y.object_id, x.object_id, m.object_id, n.object_id, (2**31).object_id, 7.object_id]
+", @"
+[false, true, true, false, false, true, true]
+[true, true, 2199023255553, 9223372036854775807, -9223372036854775807, 4294967297, 15]
+");
+        }
+
+        /// <summary>
+        /// Numeric#to_c is Numeric's (MRI's numeric_to_c) for Integer and Float too.
+        /// </summary>
+        public void Numeric_ToCOwner1() {
+            TestOutput(@"
+require 'ruby4'
+class N < Numeric; end
+[1, -2**70, 1.5, 3r, Complex(1, 2), N.new].each { |x| r = x.to_c; puts ""#{x.class} #{r.real.class} #{r.imaginary} #{r.frozen?}"" }
+p 1.method(:to_c).owner, 1.5.method(:to_c).owner, 3r.method(:to_c).owner, Complex(1).method(:to_c).owner
+p Integer.instance_methods(false).include?(:to_c), Float.instance_methods(false).include?(:to_c)
+class Numeric
+  alias __to_c to_c
+  def to_c = [:numeric, __to_c]
+end
+p 1.to_c, 1.5.to_c, (2**70).to_c
+", @"
+Integer Integer 0 true
+Integer Integer 0 true
+Float Float 0 true
+Rational Rational 0 true
+Complex Integer 2 true
+N N 0 true
+Numeric
+Numeric
+Numeric
+Complex
+false
+false
+[:numeric, (1+0i)]
+[:numeric, (1.5+0i)]
+[:numeric, (1180591620717411303424+0i)]
+");
+        }
+
+        /// <summary>
+        /// Integer#step is Numeric's, as in MRI; the Fixnum loop is still the fast path.
+        /// </summary>
+        public void Numeric_StepOwner1() {
+            TestOutput(@"
+require 'ruby4'
+def show(x, *a, **kw)
+  r = []
+  e = x.step(*a, **kw) { |i| r << i; break if r.size > 6 }
+  [r, e.equal?(x) ? :self : e.class]
+rescue => ex
+  [ex.class, ex.message]
+end
+[[1, [5]], [1, [10, 3]], [5, [1, -2]], [1, [], {by: 2, to: 7}], [1.5, [3]], [1, [2.0, 0.5]], [2**70, [2**70 + 2]],
+ [1r, [2, 1/2r]], [1, [3, 0]], [1, [""x""]], [1, [5], {by: 1}], [1, [], {to: 3}]].each { |x, a, kw| p show(x, *a, **(kw || {})) }
+p 1.step(10, 3).to_a, 1.step(by: 2, to: 5).class, 1.0.step(2.0, 0.5).to_a
+p 1.method(:step).owner, 1.5.method(:step).owner, 1.method(:step).arity, Integer.instance_methods(false).include?(:step)
+class Numeric
+  alias __step step
+  def step(*a, &b) = [:numeric, __step(*a, &b)]
+end
+p 1.step(3) { }, 1.5.step(2) { }
+", @"
+[[1, 2, 3, 4, 5], :self]
+[[1, 4, 7, 10], :self]
+[[5, 3, 1], :self]
+[[1, 3, 5, 7], :self]
+[[1.5, 2.5], :self]
+[[1.0, 1.5, 2.0], :self]
+[[1180591620717411303424, 1180591620717411303425, 1180591620717411303426], :self]
+[[(1/1), (3/2), (2/1)], :self]
+[ArgumentError, ""step can't be 0""]
+[ArgumentError, ""comparison of Integer with String failed""]
+[[1, 2, 3, 4, 5], :self]
+[[1, 2, 3], :self]
+[1, 4, 7, 10]
+Enumerator::ArithmeticSequence
+[1.0, 1.5, 2.0]
+Numeric
+Numeric
+-1
+false
+[:numeric, 1]
+[:numeric, 1.5]
+");
+        }
+
+        /// <summary>
+        /// Integer#hash is Kernel's, as in MRI (rb_obj_hash).
+        /// </summary>
+        public void Integer_HashOwner1() {
+            TestOutput(@"
+xs = [0, 1, -1, 2**31, 2**40, -(2**62), 2**62, 2**63 - 1, 2**64, -(2**70)]
+p xs.map { |x| x.hash.class }, xs.map { |x| x.hash == x.hash }
+p xs.map { |x| x.hash == (x + 0).hash }, xs.map { |x| x.hash == x.to_f.hash }.uniq
+p (2**64).hash == (2**64 + 1 - 1).hash, 5.hash == 5.0.hash, 1.method(:hash).owner, (2**70).method(:hash).owner
+p Integer.instance_methods(false).include?(:hash), 1.eql?(1), {2**64 => 1}[2**64], [1, 2**70].hash == [1, 2**70].hash
+module Kernel
+  alias __hash hash
+  def hash = 7
+end
+p 1.hash, (2**70).hash, 1.5.hash == 7, {1 => :a}[1]
+", @"
+[Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer, Integer]
+[true, true, true, true, true, true, true, true, true, true]
+[true, true, true, true, true, true, true, true, true, true]
+[false]
+true
+false
+Kernel
+Kernel
+false
+true
+1
+true
+7
+7
+false
+:a
+");
+        }
+
+        /// <summary>
+        /// A Rational or Complex has no marshal_load: MRI loads it through a compat class.
+        /// </summary>
+        public void Marshal_NumericCompatLoad1() {
+            TestOutput(@"
+require 'ruby4'
+[Rational(1, 2), Complex(1, 2), Complex(1.5, 3r)].each do |x|
+  y = Marshal.load(Marshal.dump(x))
+  p [y, y.class, y == x, y.frozen?]
+  p [x.respond_to?(:marshal_load, true), x.respond_to?(:marshal_dump, true)]
+  begin
+    x.__send__(:marshal_load, [1, 2])
+  rescue NoMethodError => e
+    p e.class
+  end
+end
+p Rational.private_instance_methods(false).include?(:marshal_load), Complex.private_instance_methods(false).include?(:marshal_load)
+p Marshal.load(Marshal.dump([Rational(3, 4), Complex(0, 1), Rational(3, 4)]))
+p Marshal.load(""\x04\bU:\rRational[\ai\x06i\a"".b), Marshal.load(""\x04\bU:\fComplex[\ai\x06i\a"".b)
+begin
+  Marshal.load(""\x04\bU:\rRational[\ai\x06i\x00"".b)
+rescue ZeroDivisionError => e
+  p e
+end
+", @"
+[(1/2), Rational, true, true]
+[false, true]
+NoMethodError
+[(1+2i), Complex, true, true]
+[false, true]
+NoMethodError
+[(1.5+(3/1)*i), Complex, true, true]
+[false, true]
+NoMethodError
+false
+false
+[(3/4), (0+1i), (3/4)]
+(1/2)
+(1+2i)
+#<ZeroDivisionError: divided by 0>
+");
+        }
+
+        /// <summary>
+        /// A failed coercion names a Symbol by its inspect (coerce_failed), in the Rational/Complex/** paths too.
+        /// </summary>
+        public void Coerce_SymbolName1() {
+            TestOutput(@"
+require 'ruby4'
+s = ""dyn#{rand(1)}"".to_sym
+[-> { 2 ** :a }, -> { 2.0 ** :a }, -> { (2**70) ** :a }, -> { 2.pow(:a) }, -> { 2 ** s }, -> { 1r ** :a },
+ -> { 1r + :a }, -> { Complex(1, 2) + :a }, -> { Complex(1, 2) ** :a }, -> { 2 + :a }, -> { 2 ** nil },
+ -> { 2 ** ""x"" }, -> { 1r - true }, -> { 1r * Object.new }].each do |f|
+  f.call
+rescue TypeError => e
+  puts e.message.sub(/0x\h+/, """")
+end
+", @"
+:a can't be coerced into Integer
+:a can't be coerced into Float
+:a can't be coerced into Integer
+:a can't be coerced into Integer
+:dyn0 can't be coerced into Integer
+:a can't be coerced into Rational
+:a can't be coerced into Rational
+:a can't be coerced into Complex
+:a can't be coerced into Complex
+:a can't be coerced into Integer
+nil can't be coerced into Integer
+String can't be coerced into Integer
+true can't be coerced into Rational
+Object can't be coerced into Rational
+");
+        }
+
+        /// <summary>
+        /// Numeric#to_c bound to a Complex answers it as it is (rb_complex_new1 canonicalizes).
+        /// </summary>
+        public void Numeric_ToCComplexReceiver1() {
+            TestOutput(@"
+require 'ruby4'
+to_c = Numeric.instance_method(:to_c)
+[Complex(1, 2), Complex(1.5, 0), Complex(0, 3r)].each { |c| r = to_c.bind(c).call; p [r, r.rectangular, r == c] }
+p to_c.bind(3).call, to_c.bind(1.5).call.rectangular
+", @"
+[(1+2i), [1, 2], true]
+[(1.5+0i), [1.5, 0], true]
+[(0+(3/1)*i), [0, (3/1)], true]
+(3+0i)
+[1.5, 0]
+");
+        }
+
+        /// <summary>
+        /// Numeric#step stays in the backtrace once its forwarders are optimized (no inlining, no tail call).
+        /// </summary>
+        public void Numeric_StepBacktrace1() {
+            TestOutput(@"
+require 'ruby4'
+def f(x) = (r = nil; x.step(x + 1) { r = caller(0, 2).map { |l| l[/'.*'/] } }; r)
+def g(x) = (r = nil; x.step(x + 2, 2) { r = caller(0, 2).map { |l| l[/'.*'/] } }; r)
+def h(x) = (r = nil; x.step(by: 1, to: x + 1) { r = caller(0, 2).map { |l| l[/'.*'/] } }; r)
+res = []
+30_000.times { |i| res << f(i & 3) << g(i & 3) << h(i & 3) if i % 2000 == 0 || i > 29_995; f(1); g(1); h(1) }
+p res.uniq
+", @"
+[[""'block in Object#f'"", ""'Numeric#step'""], [""'block in Object#g'"", ""'Numeric#step'""], [""'block in Object#h'"", ""'Numeric#step'""]]
+");
+        }
     }
 }

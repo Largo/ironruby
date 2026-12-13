@@ -240,8 +240,10 @@ namespace IronRuby.Builtins {
         [SameRubyMethod("ValueEquals")]
         public static bool IsEqual(object self, object other) {
             // Integer, Float, true/false etc. are CLR value types boxed per use: their identity is
-            // their value (CRuby's immediates). Everything else is identical only to itself.
-            if (self is ValueType) {
+            // their value (CRuby's immediates). Everything else is identical only to itself - a
+            // BigInteger too, which is a Bignum, an object in CRuby: (2**100).equal?(2**100) is false,
+            // as its object_id (each box has its own, RubyContext.GetInstanceData) says.
+            if (self is ValueType && !(self is System.Numerics.BigInteger)) {
                 return Object.Equals(self, other);
             }
             return ReferenceEquals(self, other);
@@ -288,6 +290,7 @@ namespace IronRuby.Builtins {
         /// good file name.
         /// </summary>
         [RubyMethod("instance_eval")]
+        [BlockNotKept(Switch = "IR_EXEC_BLOCK_REUSE")]
         public static object Evaluate(ConversionStorage<MutableString>/*!*/ toStr, ConversionStorage<int>/*!*/ toInt,
             RubyScope/*!*/ scope, BlockParam block, object self, [NotNull]params object[]/*!*/ args) {
 
@@ -323,11 +326,81 @@ namespace IronRuby.Builtins {
             return result;
         }
 
+        // instance_exec of no to three arguments, with neither an array of them nor a dispatch on their count; a lone nil
+        // is an argument here, not the params array (below).
+        [RubyMethod("instance_exec")]
+        [ReceivesKeywords]
+        [BlockNotKept(Switch = "IR_EXEC_BLOCK_REUSE")]
+        public static object InstanceExec(BlockParam block, object self) {
+            if (block == null) {
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLocalJumpError("no block given"));
+            }
+            if (!RubyUtils.TypedExecEntries) {
+                return InstanceExec(block, self, new object[0]);
+            }
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object result = RubyUtils.EvaluateInSingleton(self, block);
+            GC.KeepAlive(block);
+            return result;
+        }
+
+        [RubyMethod("instance_exec")]
+        [ReceivesKeywords]
+        [BlockNotKept(Switch = "IR_EXEC_BLOCK_REUSE")]
+        public static object InstanceExec(BlockParam block, object self, object arg1) {
+            if (block == null) {
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLocalJumpError("no block given"));
+            }
+            if (!RubyUtils.TypedExecEntries) {
+                return InstanceExec(block, self, new object[] { arg1 });
+            }
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object result = RubyUtils.EvaluateInSingleton(self, block, arg1);
+            GC.KeepAlive(block);
+            return result;
+        }
+
+        [RubyMethod("instance_exec")]
+        [ReceivesKeywords]
+        [BlockNotKept(Switch = "IR_EXEC_BLOCK_REUSE")]
+        public static object InstanceExec(BlockParam block, object self, object arg1, object arg2) {
+            if (block == null) {
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLocalJumpError("no block given"));
+            }
+            if (!RubyUtils.TypedExecEntries) {
+                return InstanceExec(block, self, new object[] { arg1, arg2 });
+            }
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object result = RubyUtils.EvaluateInSingleton(self, block, arg1, arg2);
+            GC.KeepAlive(block);
+            return result;
+        }
+
+        [RubyMethod("instance_exec")]
+        [ReceivesKeywords]
+        [BlockNotKept(Switch = "IR_EXEC_BLOCK_REUSE")]
+        public static object InstanceExec(BlockParam block, object self, object arg1, object arg2, object arg3) {
+            if (block == null) {
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLocalJumpError("no block given"));
+            }
+            if (!RubyUtils.TypedExecEntries) {
+                return InstanceExec(block, self, new object[] { arg1, arg2, arg3 });
+            }
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object result = RubyUtils.EvaluateInSingleton(self, block, arg1, arg2, arg3);
+            GC.KeepAlive(block);
+            return result;
+        }
+
+        // [BlockNotKept]: instance_eval and instance_exec only yield to the block, in the receiver's singleton class
+        // (BlockParam.MethodLookupModule, which the next call that takes the BlockParam over resets: ResetForNextCall); a
+        // `def', binding or Proc in the block captures its scope, and the literal is then not made again.
         // Not [NotNull] params: a lone nil argument binds as the params array itself, and
         // [NotNull] made instance_exec(nil) { } a TypeError - which is every ActiveRecord
         // association scope, `relation.instance_exec(owner, &scope)` with no owner.
         [RubyMethod("instance_exec")]
         [ReceivesKeywords]
+        [BlockNotKept(Switch = "IR_EXEC_BLOCK_REUSE")]
         public static object InstanceExec(BlockParam block, object self, params object[] args) {
             args = args ?? new object[] { null };
             if (block == null) {

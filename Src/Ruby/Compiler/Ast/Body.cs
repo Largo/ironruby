@@ -155,6 +155,16 @@ namespace IronRuby.Compiler.Ast {
         /// </summary>
         internal static readonly bool LazyErrinfo = Environment.GetEnvironmentVariable("IR_LAZY_ERRINFO") != "0";
 
+        /// <summary>
+        /// IR_RESCUE_TAIL_RETURN=0: a begin/rescue whose value the method or block returns (its last expression, the common
+        /// `def m; begin; ...; rescue; ...; end; end' and `def m ... rescue ... end') returns it from inside the statements, as it
+        /// did. That return left the statements before they were marked as run to their end, and the rescue's finally, taking
+        /// it for a jump, restored $! on every call - a call into the runtime, a thread-static read and write (gap 22). Otherwise
+        /// the value is stored, the statements are marked as run to their end, and then it is returned. An explicit `return'
+        /// in the statements is a jump as before.
+        /// </summary>
+        internal static readonly bool TailReturnCompletes = Environment.GetEnvironmentVariable("IR_RESCUE_TAIL_RETURN") != "0";
+
         private bool HasExceptionHandling {
             get {
                 return (_statements.Count > 0 && _rescueClauses != null) || _elseStatements != null || _ensureStatements != null;
@@ -307,8 +317,18 @@ namespace IronRuby.Compiler.Ast {
 
             // body should do return, but else-clause is present => we cannot do return from the guarded statements: 
             // (the value of the last expression in the body cannot be the last executed expression statement => we can ignore it):
+            // The value of statements that return it (a tail of the method or block, see TailReturnCompletes): stored, then returned
+            // once the statements are marked as run to their end, still inside the handler.
+            MSA.Expression tailResultVariable = null;
+            ResultOperation bodyResult = (_elseStatements != null) ? ResultOperation.Ignore : resultOperation;
+            if (TailReturnCompletes && LazyErrinfo && _rescueClauses != null && _elseStatements == null &&
+                resultOperation.Variable == null && !resultOperation.IsIgnore) {
+                tailResultVariable = gen.CurrentScope.DefineHiddenVariable("#tail-result", typeof(object));
+                bodyResult = ResultOperation.Store(tailResultVariable);
+            }
+
             if (resumeTable != null) { resumeTable.Enter(resumeEntries); }
-            transformedBody = gen.TransformStatements(_statements, (_elseStatements != null) ? ResultOperation.Ignore : resultOperation);
+            transformedBody = gen.TransformStatements(_statements, bodyResult);
             if (resumeTable != null) { resumeTable.Leave(resumeEntries); }
             if (SafePointFirst) {
                 transformedBody = Ast.Block(gen.AddDebugInfo(Ast.Call(RubyUtils.SafePointMethod), _statements.First.Location), transformedBody);
@@ -342,6 +362,11 @@ namespace IronRuby.Compiler.Ast {
             Func<MSA.Expression> markCompleted = () => (completedVariable != null)
                 ? (MSA.Expression)Ast.Assign(completedVariable, AstUtils.Constant(true))
                 : AstUtils.Empty();
+
+            // the statements guarded by the rescue clauses, and the tail return of their value
+            MSA.Expression rescuedBody = (tailResultVariable != null)
+                ? Ast.Block(transformedBody, markCompleted(), gen.Return(tailResultVariable), AstUtils.Empty())
+                : Ast.Block(transformedBody, AstUtils.Empty());
 
             // make rescue clause:
             MSA.Expression transformedRescue;
@@ -417,7 +442,7 @@ namespace IronRuby.Compiler.Ast {
                 exceptionVariable = Ast.Parameter(typeof(Exception), "#e");
                 guarded = AstUtils.Try(
                     new RubyFilterExpression(
-                        Ast.Block(transformedBody, AstUtils.Empty()),
+                        rescuedBody,
                         exceptionVariable,
                         Ast.Call(_CanRescueDeferTrace, gen.CurrentScopeVariable, exceptionVariable, frameDepth),
                         Ast.Block(Ast.Assign(exceptionThrownVariable, AstUtils.Constant(true)), AstUtils.Empty()),
@@ -446,7 +471,7 @@ namespace IronRuby.Compiler.Ast {
             } else if (_rescueClauses != null) {
                 guarded = AstUtils.Try(
                     AstUtils.Try(
-                        Ast.Block(transformedBody, AstUtils.Empty())
+                        rescuedBody
                     ).Filter(exceptionVariable = Ast.Parameter(typeof(Exception), "#e"),
                         Ast.Call(_CanRescueDeferTrace, gen.CurrentScopeVariable, exceptionVariable, frameDepth),
 

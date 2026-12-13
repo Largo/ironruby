@@ -67,6 +67,7 @@ namespace IronRuby.Builtins {
         /// RubyOps.CreateExclusiveRange which bypass this constructor/initializer run about and initialize the object directly.
         /// </remarks>
         [RubyConstructor]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static Range/*!*/ CreateRange(BinaryOpStorage/*!*/ comparisonStorage, 
             RubyClass/*!*/ self, object begin, object end, [Optional]bool excludeEnd) {
             return new Range(comparisonStorage, self.Context, begin, end, excludeEnd);

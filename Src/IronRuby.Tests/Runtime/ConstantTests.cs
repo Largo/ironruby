@@ -546,6 +546,36 @@ A::B::C::D
 ");
         }
 
+        /// <summary>
+        /// `k::C' read by the generic code from the site's last few modules (ExpressionQualifiedConstantSiteCache.Recent):
+        /// four modules in turn, then a constant removed, set on a subclass, removed from the superclass, and const_missing.
+        /// </summary>
+        public void ConstantCaching_QualifiedRecent1() {
+            TestOutput(@"
+class RA; C = :ra; end
+class RB < RA; C = :rb; end
+class RC < RA; end
+module RM; C = :rm; end
+ks = [RA, RB, RC, RM]
+r = nil
+300.times { r = ks.map { |k| k::C } }
+p r
+RB.send(:remove_const, :C)
+RC.const_set(:C, :rc)
+p ks.map { |k| k::C }
+RA.send(:remove_const, :C)
+p((RC::C rescue :rc_missing), (RB::C rescue $!.class))
+def RA.const_missing(n) = [:missing, n]
+p RB::C
+", @"
+[:ra, :rb, :ra, :rm]
+[:ra, :ra, :rc, :rm]
+:rc
+NameError
+[:missing, :C]
+");
+        }
+
         public void ConstantCaching_Qualified2() {
             TestOutput(@"
 module A
@@ -822,6 +852,34 @@ r << Q::X
 p r
 ", @"
 [:top, :top, :mixed, :top, :late, NameError, NameError, :inc]
+");
+        }
+
+        /// <summary>
+        /// `m::A::B += 1' reads the path m::A::B and writes through the qualifier m::A, two reads of the same node A: each path has a
+        /// cache of its own (RubyContext.GetExpressionQualifiedConstantCache keyed by node and path length), where one cache shared by
+        /// both made the op-assignment read the module A for B ("undefined method '+' for module").
+        /// </summary>
+        public void ConstantCaching_QualifiedOpAssign1() {
+            TestOutput(@"
+$VERBOSE = nil
+m = Module.new
+m.const_set(:A, Module.new)
+m::A.const_set(:B, 1)
+r = []
+6.times { r << ((m::A::B += 1)) }
+p r, m::A::B
+r = []
+6.times { r << ((m::A::B ||= 5; m::A::B *= 2)) }
+p r
+k = Class.new; k.const_set(:A, Module.new); k::A.const_set(:B, Module.new); k::A::B.const_set(:C, 10)
+4.times { k::A::B::C += 1; k::A::B::C -= 0 }
+p [k::A::B::C, k::A::B.class, k::A.class]
+", @"
+[2, 3, 4, 5, 6, 7]
+7
+[14, 28, 56, 112, 224, 448]
+[14, Module, Module]
 ");
         }
     }

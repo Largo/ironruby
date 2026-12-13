@@ -1,0 +1,110 @@
+diff --git a/src/core/Microsoft.Dynamic/Interpreter/BackgroundCompilation.cs b/src/core/Microsoft.Dynamic/Interpreter/BackgroundCompilation.cs
+--- a/src/core/Microsoft.Dynamic/Interpreter/BackgroundCompilation.cs
++++ b/src/core/Microsoft.Dynamic/Interpreter/BackgroundCompilation.cs
+@@ -29,6 +29,41 @@
+ 
+         internal static bool IsHeldBack => Volatile.Read(ref _holdDepth) > 0;
+ 
++        private static int _pending;
++
++        /// <summary>
++        /// The most background compilations that may be queued or running at once; 0 (the default) for no bound. A lambda
++        /// or rule that reaches its threshold while that many are is treated as one held back: given its threshold again,
++        /// and compiled if it is still hot once the queue has room. A compilation holds its lambda's whole tree until it
++        /// has run, and the thread pool runs them no faster than its threads compile: rules a site builds, and drops, faster
++        /// than that - one for each version of a class whose methods keep changing - queued compilations, each of a rule no
++        /// site used any more, without bound (some 4 KB each).
++        /// </summary>
++        public static int MaxPending { get; set; }
++
++        /// <summary>The background compilations queued or running.</summary>
++        public static int Pending => Volatile.Read(ref _pending);
++
++        // Takes a place in the queue for a compilation about to start, or returns false if there is none (see MaxPending);
++        // a place taken is given back by Finished, whether the compilation starts or not.
++        internal static bool TryStart() {
++            int count = Interlocked.Increment(ref _pending);
++            int max = MaxPending;
++            if (max > 0 && count > max) {
++                Interlocked.Decrement(ref _pending);
++                return false;
++            }
++            return true;
++        }
++
++        internal static void Finished() {
++            Interlocked.Decrement(ref _pending);
++        }
++
++        // Whether a lambda or rule that has reached its threshold is to count again instead of being compiled; if not, it has
++        // a place in the queue its compilation gives back (Finished).
++        internal static bool MustWait => IsHeldBack || !TryStart();
++
+         private sealed class Hold : IDisposable {
+             private int _released;
+ 
+diff --git a/src/core/Microsoft.Dynamic/Utils/DynamicUtils.cs b/src/core/Microsoft.Dynamic/Utils/DynamicUtils.cs
+--- a/src/core/Microsoft.Dynamic/Utils/DynamicUtils.cs
++++ b/src/core/Microsoft.Dynamic/Utils/DynamicUtils.cs
+@@ -275,8 +275,8 @@
+         }
+ 
+         public override bool CheckCompiled() {
+-            if (Target is not null && Microsoft.Scripting.Interpreter.BackgroundCompilation.IsHeldBack) {
+-                // count again: compiled if it is still hot once the hold is released (see BackgroundCompilation)
++            if (Target is not null && Microsoft.Scripting.Interpreter.BackgroundCompilation.MustWait) {
++                // count again: compiled if it is still hot once the hold is released or the queue has room (see BackgroundCompilation)
+                 CompilationThreshold = InitialCompilationThreshold;
+                 return true;
+             }
+@@ -285,7 +285,15 @@
+                 // start compiling the target if no one else has
+                 var lambda = Interlocked.Exchange(ref Target, null);
+                 if (lambda is not null) {
+-                    new Task(() => { CompiledTarget = lambda.Compile(); }).Start();
++                    new Task(() => {
++                        try {
++                            CompiledTarget = lambda.Compile();
++                        } finally {
++                            Microsoft.Scripting.Interpreter.BackgroundCompilation.Finished();
++                        }
++                    }).Start();
++                } else {
++                    Microsoft.Scripting.Interpreter.BackgroundCompilation.Finished();
+                 }
+             }
+ 
+diff --git a/src/core/Microsoft.Dynamic/Interpreter/LightLambda.cs b/src/core/Microsoft.Dynamic/Interpreter/LightLambda.cs
+--- a/src/core/Microsoft.Dynamic/Interpreter/LightLambda.cs
++++ b/src/core/Microsoft.Dynamic/Interpreter/LightLambda.cs
+@@ -203,19 +203,27 @@
+                     return TryGetCompiled();
+                 } 
+ 
+-                if (BackgroundCompilation.IsHeldBack) {
+-                    // count again: compiled if it is still hot once the hold is released
++                if (BackgroundCompilation.MustWait) {
++                    // count again: compiled if it is still hot once the hold is released or the queue has room
+                     _compilationThreshold = _interpreter._compilationThreshold;
+                     return false;
+                 }
+                 
+                 // Kick off the compile on another thread so this one can keep going
+-                new Task(_delegateCreator.Compile, null).Start();
++                new Task(CompileInBackground, _delegateCreator).Start();
+             }
+ 
+             return false;
+         }
+ 
++        private static void CompileInBackground(object creator) {
++            try {
++                ((LightDelegateCreator)creator).Compile(null);
++            } finally {
++                BackgroundCompilation.Finished();
++            }
++        }
++
+         private InterpretedFrame MakeFrame() {
+             return new InterpretedFrame(_interpreter, _closure);
+         }

@@ -792,6 +792,155 @@ p (1..4).map { Thread.new { 200.times.count { K.new.extend(M).m == :m3 } } }.map
         }
 
         /// <summary>
+        /// The file and line an eval told no file name is named after: the innermost frame with a file, read from the frame
+        /// records without making the frames (RubyStackTraceBuilder.TryGetFirstRecordedLocation) - in a method, a block, nested
+        /// evals, instance_eval and class_eval, a binding, a given file and negative line, 30 frames deep, a backtrace.
+        /// </summary>
+        public void Eval_DefaultLocation1() {
+            TestOutput(@"
+def m = eval(""[__FILE__, __LINE__]"")
+p m.map { _1.to_s.sub(/\/.*\//, '') }
+p eval(""__FILE__"").sub(/\/.*\//, '')
+p eval(""eval('__FILE__')"").sub(/\/.*\//, '')
+p [1].map { eval(""__LINE__"") }
+p instance_eval(""__FILE__"").sub(/\/.*\//, '')
+class K; end
+p K.class_eval(""__FILE__"").sub(/\/.*\//, '')
+p eval(""__FILE__"", binding).sub(/\/.*\//, '')
+p eval(""__FILE__"", nil, ""given.rb"", -5), eval(""__LINE__"", nil, ""given.rb"", -5)
+def deep(n) = n == 0 ? eval(""__FILE__ + ':' + __LINE__.to_s"") : deep(n - 1)
+p deep(30).sub(/\/.*\//, '')
+p (begin; eval(""\n\nraise 'x'""); rescue => e; e.backtrace.first.sub(/\/.*\//, ''); end)
+p [:a].each_with_object([]) { |_, a| a << eval(""__FILE__"").sub(/\/.*\//, '') }
+p Struct.new(:a).new(1).instance_eval(""__FILE__"").sub(/\/.*\//, '')
+p [1, 2, 3].map { |i| eval(""#{i} + __LINE__"") }
+", @"
+[""(eval at Eval_DefaultLocation1.rb:2)"", ""1""]
+""(eval at Eval_DefaultLocation1.rb:4)""
+""(eval at (eval at Eval_DefaultLocation1.rb:5):1)""
+[1]
+""(eval at Eval_DefaultLocation1.rb:7)""
+""(eval at Eval_DefaultLocation1.rb:9)""
+""(eval at Eval_DefaultLocation1.rb:10)""
+""given.rb""
+-5
+""(eval at Eval_DefaultLocation1.rb:12):1""
+""(eval at Eval_DefaultLocation1.rb:14):3:in '<main>'""
+[""(eval at Eval_DefaultLocation1.rb:15)""]
+""(eval at Eval_DefaultLocation1.rb:16)""
+[2, 3, 4]
+");
+        }
+
+        /// <summary>
+        /// The names of compiled code carry the method's name and the file escaped (RubyStackTraceBuilder.EncodeMethodName, which
+        /// keeps the last path's escape): backtraces of methods and evals whose names and files hold characters that are escaped
+        /// there - a bar, a percent sign, parentheses, a non-ASCII letter - and two evals with the same file.
+        /// </summary>
+        public void Eval_EscapedNames1() {
+            TestOutput(@"
+# encoding: utf-8
+class K
+  define_method(""we|ird%(x)"") { raise ""a"" }
+  define_method(""ünï"") { caller(0, 1)[0].sub(/\A.*\//, '') }
+end
+p (begin; K.new.send(""we|ird%(x)""); rescue => e; e.backtrace[0].sub(/\A.*\//, ''); end)
+p K.new.send(""ünï"")
+p eval(""caller(0, 1)[0]"", nil, ""/tmp/a (b)|c%d/u.rb"", 7)
+p eval(""raise 'x' rescue $!.backtrace[0]"", nil, ""(weird) path|%.rb"", 3)
+p [1, 2].map { |i| eval(""__FILE__ + caller(0,1)[0]"", nil, ""same(path).rb"", i) }
+", @"
+""Eval_EscapedNames1.rb:4:in 'block in <class:K>'""
+""Eval_EscapedNames1.rb:5:in 'block in <class:K>'""
+""/tmp/a (b)|c%d/u.rb:7:in '<main>'""
+""(weird) path|%.rb:3:in '<main>'""
+[""same(path).rbsame(path).rb:1:in 'block in <main>'"", ""same(path).rbsame(path).rb:2:in 'block in <main>'""]
+");
+        }
+
+        /// <summary>
+        /// What DispatchIntrinsics asks of a library method (is it BasicObject#!=, Kernel#respond_to?) from the members it keeps once
+        /// (RubyLibraryMethodInfo.SharedMembers): `!=' shared across classes and not, an alias of it, respond_to? and an alias of it,
+        /// methods of singleton classes made by define_singleton_method and sent; Method#clr_members still a new array each time.
+        /// </summary>
+        public void Dispatch_SharedMembers1() {
+            TestOutput(@"
+require 'ruby4'
+class P; end
+class Q; def ==(o) = true; end
+objs = 20.times.map { |i| i.even? ? P.new : Q.new }
+p objs.map { |o| o != 1 }.tally
+p objs.map { |o| o.respond_to?(:==) }.uniq, 1.respond_to?(:+), nil.respond_to?(:foo)
+class Object; alias_method :ne2, :!=; end
+p P.new.ne2(1), Q.new.ne2(1)
+os = 10.times.map { |i| o = Object.new; o.define_singleton_method(:a) { i }; o.define_singleton_method(:b) { i * 2 }; o }
+p os.map { |o| o.a + o.b }, os.map { |o| o.respond_to?(:a) }.uniq, os[0].send(:a)
+class P; def !=(o) = :custom; end
+p objs.map { |o| o != 1 }.tally
+module Kernel; alias_method :rt2, :respond_to?; end
+p P.new.rt2(:!=)
+m = 1.method(:+)
+a = m.clr_members
+a[0] = nil
+p m.clr_members.equal?(m.clr_members), m.clr_members[0].nil?
+", @"
+{true => 10, false => 10}
+[true]
+true
+false
+true
+false
+[0, 3, 6, 9, 12, 15, 18, 21, 24, 27]
+[true]
+0
+{custom: 10, false => 10}
+true
+false
+false
+");
+        }
+
+        /// <summary>
+        /// A Proc keeps its frozen and shareable flags itself (Proc._stateFlags), not in weak tables: freeze, dup and clone,
+        /// instance variables of a frozen proc, lambdas, Ractor.shareable_proc and make_shareable with outer variables that are
+        /// shareable or not, a subclass of Proc (whose instances keep the frozen flag in their instance data), and threads.
+        /// </summary>
+        public void Proc_StateFlags1() {
+            TestOutput(@"
+require 'ruby4'
+pr = proc { 1 }
+r = [pr.frozen?]
+pr.instance_variable_set(:@a, 1)
+pr.freeze
+r << pr.frozen? << pr.dup.frozen? << pr.clone.frozen? << pr.instance_variable_get(:@a)
+r << (begin; pr.instance_variable_set(:@b, 2); rescue => e; e.class; end)
+r << pr.clone.instance_variable_get(:@a)
+lm = lambda { 2 }.freeze
+r << lm.frozen? << lm.lambda? << lm.call
+sp = Ractor.shareable_proc { 3 }
+r << sp.frozen? << Ractor.shareable?(sp) << sp.call << Ractor.shareable?(proc { 4 })
+name = :x
+sp2 = Ractor.shareable_proc { name }
+r << Ractor.shareable?(sp2) << sp2.call
+x = ""str""
+r << (begin; Ractor.shareable_proc { x }; rescue => e; e.class; end)
+pp2 = nil.instance_eval { proc { 5 } }
+Ractor.make_shareable(pp2)
+r << Ractor.shareable?(pp2) << pp2.frozen?
+class MyProc < Proc; end
+mp = MyProc.new { 6 }
+r << mp.frozen? << mp.freeze.frozen? << mp.class << mp.dup.frozen? << mp.clone.frozen?
+r << (begin; Ractor.make_shareable(proc { x }); rescue => e; e.class; end)
+r << proc { 7 }.frozen? << method(:p).to_proc.frozen?
+p r
+p (1..4).map { Thread.new { 300.times.count { q = proc { 1 }; q.freeze; q.frozen? && Ractor.shareable?(Ractor.shareable_proc { 2 }) } } }.map(&:value)
+", @"
+[false, true, false, true, 1, FrozenError, 1, true, true, 2, true, true, 3, false, true, :x, Ractor::IsolationError, true, true, false, true, MyProc, false, true, Ractor::IsolationError, false, false]
+[300, 300, 300, 300]
+");
+        }
+
+        /// <summary>
         /// One site over many objects whose methods define_singleton_method made of blocks: their dispatchers (LibraryDispatcher)
         /// go into the site's megamorphic table (LibraryDispatcher.IsKeyedByReceiverVersion); the objects called again, some of
         /// the methods redefined, and one with an optional parameter.
@@ -830,6 +979,226 @@ r << make(o)
 p r.uniq
 ", @"
 [12, 3, :custom]
+");
+        }
+
+        /// <summary>
+        /// The name method_added and singleton_method_added receive is the interned Symbol, frozen and the same object every
+        /// time, whether the method was named with a Symbol (a dynamic one included), a String or a non-ASCII name - the
+        /// library method that takes the name files a Symbol's CLR string as the symbol's (IR_HOOK_NAME_FROM_SYMBOL), and
+        /// the hook, called or left out, finds it there.
+        /// </summary>
+        public void Hooks_NameFromSymbol1() {
+            TestOutput(@"
+$got = []
+class C
+  def self.method_added(n) = $got << [n, n.frozen?, n.encoding, n.equal?(n.to_s.to_sym)]
+  def self.singleton_method_added(n) = $got << [n, n.frozen?, n.encoding, n.equal?(n.to_s.to_sym)]
+end
+s = :""dyn#{1 + 1}""
+C.define_method(s) {}
+C.define_method(""str#{3}"") {}
+C.define_method(:""é#{4}"") {}
+C.attr_accessor :""acc#{5}""
+C.define_singleton_method(:""cs#{6}"") {}
+C.alias_method :""al#{8}"", :dyn2
+$got.each { |x| p x }
+p $got[1][0].equal?(s), Symbol.all_symbols.include?(:al8)
+p C.define_method(:""ret#{9}"") {}.equal?(:ret9)
+p C.instance_method(:""é4"").name.equal?($got[3][0])
+", @"
+[:singleton_method_added, true, #<Encoding:US-ASCII>, true]
+[:dyn2, true, #<Encoding:US-ASCII>, true]
+[:str3, true, #<Encoding:US-ASCII>, true]
+[:é4, true, #<Encoding:UTF-8>, true]
+[:acc5, true, #<Encoding:US-ASCII>, true]
+[:acc5=, true, #<Encoding:US-ASCII>, true]
+[:cs6, true, #<Encoding:US-ASCII>, true]
+[:al8, true, #<Encoding:US-ASCII>, true]
+true
+true
+true
+true
+");
+        }
+
+        /// <summary>
+        /// The singleton class of an object with no modules and no entry of a hook's name answers the hook from the object's
+        /// class (IR_HOOK_FROM_CLASS): singleton_method_added on fresh objects before and after a warm-up, defined on the class
+        /// later and removed, in a module the object is extended with, on the singleton class of an object that is then
+        /// cloned (whose singleton class is copied) or dup'ed (whose is not), on Object, and undefined on the class.
+        /// </summary>
+        public void Hooks_SingletonFromClass1() {
+            TestOutput(@"
+$log = []
+PR = proc { 1 }
+def dsm(o, n) = (o.define_singleton_method(n, &PR); r = $log.dup; $log.clear; r)
+K = Class.new
+r = [dsm(K.new, :a)]
+20.times { |i| dsm(K.new, :""w#{i}"") }
+r << dsm(K.new, :b)
+K.class_eval { def singleton_method_added(n) = $log << [:k, n] }
+r << dsm(K.new, :c)
+K.send(:remove_method, :singleton_method_added)
+r << dsm(K.new, :d)
+M = Module.new { def singleton_method_added(n) = $log << [:m, n] }
+o = K.new; o.extend(M); r << dsm(o, :e)
+o = K.new; def o.singleton_method_added(n) = $log << [:own, n]
+$log.clear; r << dsm(o.clone, :f) << dsm(o.dup, :g)
+class Object; def singleton_method_added(n) = $log << [:object, n]; end
+r << dsm(K.new, :h)
+class Object; remove_method :singleton_method_added; end
+r << dsm(K.new, :i)
+K.send(:undef_method, :singleton_method_added)
+r << (dsm(K.new, :j) rescue $!.class)
+r.each { |x| p x }
+", @"
+[]
+[]
+[[:k, :c]]
+[]
+[[:m, :e]]
+[[:own, :f]]
+[]
+[[:object, :h]]
+[]
+NoMethodError
+");
+        }
+
+        /// <summary>
+        /// instance_exec, instance_eval, class_exec and module_exec are [BlockNotKept] (IR_EXEC_BLOCK_REUSE): a literal block
+        /// given to them is made again for the next call, BlockParam and all. The module the last call evaluated the block in
+        /// must not stay on it: one literal, in a method (whose frame makes it again), goes to instance_exec and to Array#each in turns, and `alias' in it (which, unlike
+        /// `def', captures no scope) defines into the receiver's singleton class for the one and into Object for the other.
+        /// </summary>
+        public void Exec_BlockReuse1() {
+            TestOutput(@"
+class IE; def initialize(v) = (@v = v); alias run instance_exec; def mark = :m; end
+class EA < Array; alias run each; end
+class Object; def mark = :om; end
+def drive(xs, r)
+  i = 0
+  while i < xs.size
+    xs[i].run { |*a| alias alias_mark mark; r << self.class }
+    i += 1
+  end
+end
+r = []
+xs = [IE.new(1), EA[5], IE.new(2), EA[6]]
+4.times { drive(xs, r) }
+p r.first(4)
+p xs.map { |x| x.singleton_methods.sort }
+p Object.private_method_defined?(:alias_mark) || Object.method_defined?(:alias_mark)
+def drive2(x, r) = x.run { |*a| alias alias_two mark; r << self.class }
+r2 = []
+6.times { |i| drive2(i.even? ? IE.new(i) : EA[i], r2) }
+p r2, IE.new(0).singleton_methods, Object.method_defined?(:alias_two) || Object.private_method_defined?(:alias_two)
+", @"
+[IE, Object, IE, Object]
+[[:alias_mark], [], [:alias_mark], []]
+true
+[IE, Object, IE, Object, IE, Object]
+[]
+true
+");
+        }
+
+        /// <summary>
+        /// instance_exec, class_exec and module_exec of no to three arguments take them as parameters of their own
+        /// (IR_EXEC_TYPED): no array and no dispatch on its count. Each count to four, a lone nil, keyword arguments (still
+        /// keywords), a Hash that is not, a lambda's strict arity, a break, no block.
+        /// </summary>
+        public void Exec_TypedEntries1() {
+            TestOutput(@"
+class V; def initialize = (@v = 10); end
+o = V.new
+r = (0..4).map { |n| o.instance_exec(*Array.new(n) { |i| i }) { |*a| [@v, a] } }
+r << o.instance_exec(nil) { |x| x.inspect }
+r << o.instance_exec(1, k: 2) { |x, k:| [x, k] }
+r << o.instance_exec(1, 2, k: 3) { |x, y, k:| [x, y, k] }
+r << o.instance_exec({ k: 2 }) { |h| h }
+r << (o.instance_exec(1, &lambda { |x, y| [x, y] }) rescue $!.message)
+r << o.instance_exec(1, 2, &lambda { |x, y| [x, y, @v] })
+r << o.instance_exec([1, 2]) { |x, y| [x, y] }
+r << o.instance_exec(1, 2, 3) { break :out }
+r << (o.instance_exec(1) rescue $!.class)
+m = Module.new
+r << (0..4).map { |n| m.module_exec(*Array.new(n) { |i| i }) { |*a| [self == m, a] } }
+r << (0..4).map { |n| Class.new.class_exec(*Array.new(n) { |i| i }) { |*a| a.size } }
+r << m.module_exec(k: 1) { |k:| k }
+r << m.module_exec(1, 2, 3) { |a, b, c| def mm = 1; [a, b, c, instance_methods(false)] }
+r << (Class.new.class_exec(1, 2) rescue $!.class)
+r.each { |x| p x }
+", @"
+[10, []]
+[10, [0]]
+[10, [0, 1]]
+[10, [0, 1, 2]]
+[10, [0, 1, 2, 3]]
+""nil""
+[1, 2]
+[1, 2, 3]
+{k: 2}
+""wrong number of arguments (given 1, expected 2)""
+[1, 2, 10]
+[1, 2]
+:out
+LocalJumpError
+[[true, []], [true, [0]], [true, [0, 1]], [true, [0, 1, 2]], [true, [0, 1, 2, 3]]]
+[0, 1, 2, 3, 4]
+1
+[1, 2, 3, [:mm]]
+LocalJumpError
+");
+        }
+
+        /// <summary>
+        /// The module instance_exec evaluates its block in - where a `def' in it goes - for every kind of receiver: a Ruby
+        /// object with a singleton class or without (whose class is made by the `def', IR_EXEC_SINGLETON_FAST answering from
+        /// the object's immediate class alone), a BasicObject, a Struct, a String and its subclass, an Array, a Hash, nil,
+        /// a class, a module, the values that take no singleton (TypeError) and frozen objects (FrozenError).
+        /// </summary>
+        public void Exec_EvaluationSingleton1() {
+            TestOutput(@"
+class Plain; end
+class Str < String; end
+Pt = Struct.new(:x)
+with_sc = Plain.new; def with_sc.own = :own
+rs = [Plain.new, with_sc, BasicObject.new, Pt.new(1), Str.new(""s""), String.new(""str""), [1], { a: 1 }, 1, :sym, nil, 2.5, 2**70, Plain, Module.new, Plain.new.freeze, 1..2]
+rs.each_with_index do |r, i|
+  res = begin
+    r.instance_exec(i) { |k| def defined_here = :d; k }
+    sc = (class << r; self; end) rescue nil
+    [:ok, sc ? sc.instance_methods(false).include?(:defined_here) : :no_sc]
+  rescue TypeError, FrozenError => e
+    [e.class]
+  end
+  printf ""%2d %-12s %p\n"", i, (Kernel.instance_method(:class).bind_call(r) rescue ""BasicObject""), res
+end
+p with_sc.singleton_methods.sort, Plain.new.singleton_methods
+p Plain.new.instance_exec { singleton_class? rescue self.class }
+", @"
+ 0 Plain        [:ok, true]
+ 1 Plain        [:ok, true]
+ 2 BasicObject  [:ok, true]
+ 3 Pt           [:ok, true]
+ 4 Str          [:ok, true]
+ 5 String       [:ok, true]
+ 6 Array        [:ok, true]
+ 7 Hash         [:ok, true]
+ 8 Integer      [TypeError]
+ 9 Symbol       [TypeError]
+10 NilClass     [:ok, true]
+11 Float        [TypeError]
+12 Integer      [TypeError]
+13 Class        [:ok, true]
+14 Module       [:ok, true]
+15 Plain        [FrozenError]
+16 Range        [FrozenError]
+[:defined_here, :own]
+[]
+Plain
 ");
         }
     }

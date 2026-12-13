@@ -491,6 +491,21 @@ jobs:
           "$SWEEP" --sweep Src/StdLib/ruby/gems | tee sweepgems.txt
           grep -q '0 failed' sweepgems.txt
 
+      # The startup library (IronRuby.Startup.dll, Util/aot): the release archives and the Linux Release build compile
+      # the Ruby code every start runs ahead of time with Util/aot/IronRuby.Aot. Nothing else builds it on a pull
+      # request, and a change that broke the compiler (a53b05b8, a numeric literal it took for an IL one) made every
+      # archive start 1.5-2.3x slower without failing anything. A Release build without the R2R host, the library as IL
+      # against it, and check-startup.sh (it changes nothing a program sees, and is used from a copy of the tree):
+      # about 3 minutes on 4 cores. One job is enough; the compiler is the same on every platform.
+      - name: Startup library
+        if: runner.os == 'Linux' && matrix.tfm == 'net11.0'
+        working-directory: ironruby
+        timeout-minutes: 15
+        run: |
+          dotnet build Src/Console/Ruby.Console.csproj -c Release -p:IronRubyTargetFrameworks=$TFM -p:IronRubyR2R=false
+          sh Util/aot/build-startup.sh --host "Src/Console/bin/Release/$TFM" --tfm "$TFM" --il
+          IR_CONFIG=Release sh Util/aot/check-startup.sh
+
       - name: IronRuby test suite
         working-directory: ironruby
         run: |

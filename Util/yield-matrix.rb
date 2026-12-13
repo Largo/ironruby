@@ -101,6 +101,7 @@ SRC = <<~'R'
     def y0; yield; end
     def y1(x); yield x; end
     def y2(a, b); yield a, b; end
+    def yargs(x); yield((@c = x), x * 2); end
     def yarr(x); yield [x, x + 1]; end
     def ynest(x); yield x, [x + 1, x + 2]; end
     def yval(x)
@@ -246,6 +247,7 @@ WARMERS = {
   y0: ->(o) { s = 0; o.y0 { s += 1 } },
   y1: ->(o) { s = 0; o.y1(1) { |x| s += x } },
   y2: ->(o) { s = 0; o.y2(1, 2) { |a, b| s += a + b } },
+  yargs: ->(o) { s = 0; o.yargs(1) { |a, b| s += a + b } },
   yarr: ->(o) { s = 0; o.yarr(1) { |a, b| s += a + b } },
   ynest: ->(o) { s = 0; o.ynest(1) { |a, (b, c)| s += a + b + c } },
   yval: ->(o) { o.yval(1) { |x| x + 1 } },
@@ -396,6 +398,10 @@ r('throw', :each) { catch(:t) { $o.each { |x| throw :t, x if x == 30 }; :none } 
 r('no block', :y1) { $o.y1(1) }
 r('no block each', :each) { $o.each }
 r('no block y0', :y0) { $o.y0 }
+# (the arguments first, then no block: their effects and errors come before the LocalJumpError; nil is not what the body
+# was warmed with, so that row runs the generic body)
+r('no block arguments first', :yargs) { [($o.yargs(7) rescue $!.class), $o.c] }
+r('no block argument raises first', :yargs, false) { [($o.yargs(nil) rescue $!.class), $o.c] }
 r('block_given? no', :bg) { $o.bg(1) }
 r('block_given? yes', :bg) { $o.bg(2) { |x| x * 4 } }
 r('block_given? yield left out', :gated) { [$o.gated(2) { |x| :called }, $o.gated(2), $o.gated(3) { }] }

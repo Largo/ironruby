@@ -68,6 +68,7 @@ namespace IronRuby.Builtins {
         #region constructors, compile
 
         [RubyConstructor]
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public static RubyRegex/*!*/ Create(RubyClass/*!*/ self, 
             [NotNull]RubyRegex/*!*/ other) {
             
@@ -77,12 +78,17 @@ namespace IronRuby.Builtins {
         // Regexp.new(source, options = nil, timeout: nil). Ruby 3.3 dropped the third positional argument (an encoding
         // "n"), so Regexp.new("a", nil, "n") is "given 3, expected 1..2".
         [RubyConstructor]
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public static RubyRegex/*!*/ Create(RubyClass/*!*/ self,
             [NotNull]RubyRegex/*!*/ other, int options, [Keywords, Optional]object keywords) {
-            return Create(self, other, (object)options, keywords);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            RubyRegex kept = Create(self, other, (object)options, keywords);
+            GC.KeepAlive(self);
+            return kept;
         }
 
         [RubyConstructor]
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public static RubyRegex/*!*/ Create(RubyClass/*!*/ self,
             [NotNull]RubyRegex/*!*/ other, [Optional]object options, [Keywords, Optional]object keywords) {
 
@@ -92,6 +98,7 @@ namespace IronRuby.Builtins {
         }
                 
         [RubyConstructor]
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public static RubyRegex/*!*/ Create(RubyClass/*!*/ self,
             [DefaultProtocol, NotNull]MutableString/*!*/ pattern, [Optional]object options, [Keywords, Optional]object keywords) {
 
@@ -99,8 +106,11 @@ namespace IronRuby.Builtins {
             RubyRegexOptions regexOptions = MakeOptions(self.Context, options, null);
             try {
                 RubyRegex.RequireValidPattern(pattern, regexOptions);
-                return new RubyRegex(pattern, regexOptions) { Timeout = timeout };
+                var result = new RubyRegex(pattern, regexOptions) { Timeout = timeout };
+                result.ReportWarnings(self.Context);
+                return result;
             } catch (RegexpError e) {
+                RubyRegex.ReportWarnings(self.Context, e, pattern);
                 // the message quotes the pattern as the default external encoding has it written
                 RubyRegex.DescribeIn(e, self.Context);
                 throw;
@@ -108,6 +118,7 @@ namespace IronRuby.Builtins {
         }
 
         [RubyConstructor]
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public static RubyRegex/*!*/ Create(RubyClass/*!*/ self, DynamicNull pattern, [Optional]object options, [Keywords, Optional]object keywords) {
             throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateImplicitConversionError("nil", "String"));
         }
@@ -267,8 +278,14 @@ namespace IronRuby.Builtins {
 
             RequireUninitialized(context, self);
             double? timeout = TakeTimeout(context, ref options, keywords);
-            self.Set(pattern, MakeOptions(context, options, null));
+            try {
+                self.Set(pattern, MakeOptions(context, options, null));
+            } catch (RegexpError e) {
+                RubyRegex.ReportWarnings(context, e, pattern);
+                throw;
+            }
             self.Timeout = timeout;
+            self.ReportWarnings(context);
             return self;
         }
 

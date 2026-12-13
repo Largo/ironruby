@@ -67,6 +67,7 @@ namespace IronRuby.StandardLibrary.Rbs {
             // factory takes #initialize's arguments (location_initialize).  rbs/location_aux.rb's
             // Location.new reaches it through super.
             [RubyConstructor]
+            [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
             public static Location/*!*/ Create(RubyClass/*!*/ self, object buffer, int startPos, int endPos) {
                 var result = new Location(self);
                 Initialize(result, buffer, startPos, endPos);

@@ -838,8 +838,8 @@ namespace IronRuby.Builtins {
         /// one.  The string is BINARY unless a name forces a wider encoding, because the file name
         /// is a path and paths have no encoding of their own.
         /// </summary>
-        [RubyMethod("inspect")]
         [RubyMethod("to_s")]
+        [RubyMethod("inspect")]
         public static MutableString/*!*/ Inspect(RubyContext/*!*/ context, Thread/*!*/ self) {
             RubyThreadInfo.RegisterCurrentThread();
 

@@ -985,6 +985,7 @@ namespace IronRuby.Builtins {
         }
 
         [RubyConstructor]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static RactorPort/*!*/ Create(RubyClass/*!*/ self) {
             var owner = RubyRactor.GetCurrent(self.Context);
             var port = new RactorPort(owner, owner.NextPortId());
@@ -1039,6 +1040,15 @@ namespace IronRuby.Builtins {
     internal sealed class Shareability {
         private static readonly ConditionalWeakTable<object, object> _shareable = new ConditionalWeakTable<object, object>();
 
+        // marked shareable (MarkShareable): a Proc keeps the mark itself
+        private static bool IsMarked(object/*!*/ obj) {
+            if (obj is Proc proc) {
+                return proc.IsMarkedShareable;
+            }
+            object dummy;
+            return _shareable.TryGetValue(obj, out dummy);
+        }
+
         // CRuby's T_DATA kinds that are not RUBY_TYPED_FROZEN_SHAREABLE: freezing does not make them shareable
         private static readonly HashSet<string> _neverShareable = new HashSet<string> {
             "Thread", "Thread::Mutex", "Thread::Queue", "Thread::SizedQueue", "Thread::ConditionVariable", "Monitor",
@@ -1056,7 +1066,11 @@ namespace IronRuby.Builtins {
         }
 
         internal static void MarkShareable(object/*!*/ obj) {
-            _shareable.AddOrUpdate(obj, null);
+            if (obj is Proc proc) {
+                proc.MarkShareable();
+            } else {
+                _shareable.AddOrUpdate(obj, null);
+            }
         }
 
         private static readonly object EnvKey = new object();
@@ -1089,8 +1103,7 @@ namespace IronRuby.Builtins {
             if (IsAlwaysShareable(obj)) {
                 return true;
             }
-            object dummy;
-            if (_shareable.TryGetValue(obj, out dummy) || IsEnv(context, obj)) {
+            if (IsMarked(obj) || IsEnv(context, obj)) {
                 return true;
             }
             if (!context.IsObjectFrozen(obj)) {
@@ -1113,8 +1126,7 @@ namespace IronRuby.Builtins {
             pending.Push(obj);
             while (pending.Count > 0) {
                 obj = pending.Pop();
-                object dummy;
-                if (IsAlwaysShareable(obj) || _shareable.TryGetValue(obj, out dummy) || !visited.Add(obj)) {
+                if (IsAlwaysShareable(obj) || IsMarked(obj) || !visited.Add(obj)) {
                     continue;
                 }
                 if (!context.IsObjectFrozen(obj) || obj is Proc || obj is RubyMethod || IsNeverShareable(context, obj)) {
@@ -1241,8 +1253,7 @@ namespace IronRuby.Builtins {
         }
 
         private void Visit(object obj, HashSet<object>/*!*/ visited, Stack<object>/*!*/ pending) {
-            object dummy;
-            if (IsAlwaysShareable(obj) || _shareable.TryGetValue(obj, out dummy) || !visited.Add(obj)) {
+            if (IsAlwaysShareable(obj) || IsMarked(obj) || !visited.Add(obj)) {
                 return;
             }
 

@@ -1270,10 +1270,14 @@ namespace IronRuby.StandardLibrary.Sqlite3 {
             }
 
             [RubyConstructor]
+            [MethodImpl(MethodImplOptions.NoInlining)]
             public static Backup/*!*/ Create(RubyClass/*!*/ self, [NotNull]Database/*!*/ destination,
                 [DefaultProtocol, NotNull]MutableString/*!*/ destinationName,
                 [NotNull]Database/*!*/ source, [DefaultProtocol, NotNull]MutableString/*!*/ sourceName) {
-                return Initialize(new Backup(self), destination, destinationName, source, sourceName);
+                // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+                Backup kept = Initialize(new Backup(self), destination, destinationName, source, sourceName);
+                GC.KeepAlive(self);
+                return kept;
             }
 
             [RubyMethod("initialize", RubyMethodAttributes.PrivateInstance)]

@@ -244,7 +244,11 @@ namespace IronRuby.Builtins {
                 firstLine = rubyMethod.SourceSpan.Start.Line;
                 lastLine = rubyMethod.SourceSpan.End.Line;
             } else {
-                possible = TraceEvents.All & ~(TraceEvents.Call | TraceEvents.Return | TraceEvents.ThreadBegin | TraceEvents.ThreadEnd | TraceEvents.ScriptCompiled);
+                // a method made by define_method also has its :call and :return; a Proc has block events only
+                possible = TraceEvents.All & ~(TraceEvents.ThreadBegin | TraceEvents.ThreadEnd | TraceEvents.ScriptCompiled);
+                if (lambdaMethod == null) {
+                    possible &= ~(TraceEvents.Call | TraceEvents.Return);
+                }
                 firstLine = proc.Dispatcher.SourceLine;
                 lastLine = Int32.MaxValue;
             }
@@ -253,8 +257,8 @@ namespace IronRuby.Builtins {
                 throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("can not enable any hooks"));
             }
 
-            return (rubyMethod != null)
-                ? new TraceTarget(rubyMethod.DeclaringModule, rubyMethod.DefinitionName, line)
+            return (rubyMethod != null) ? new TraceTarget(rubyMethod.DeclaringModule, rubyMethod.DefinitionName, line)
+                : (lambdaMethod != null) ? new TraceTarget(lambdaMethod, line)
                 : new TraceTarget(proc.Dispatcher, line);
         }
 

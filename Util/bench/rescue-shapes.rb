@@ -4,10 +4,10 @@
 #   ruby Util/perf/ab.rb -i Util/bench/rescue-shapes.rb "off=env IR_LIGHT_RESCUE=0 IR_CONFIG=Release ./ir.sh" \
 #        "on=env IR_CONFIG=Release ./ir.sh"
 #
-# Each body asks is_a?, which the method JIT's screen refuses, as it refuses most methods of a program (Util/perf/census.rb):
-# so the method runs with its frame, a light one or one with a scope. rescue is a rescue clause that is not entered;
+# Each body asks is_a?, which the method JIT's screen used to refuse; it takes it now, so run the arms with -X:NoJIT for the
+# body most methods of a program run (Util/perf/census.rb), the generic one with its frame, a light one or one with a scope. rescue is a rescue clause that is not entered;
 # ensure an ensure clause; rescue_e a `rescue => e' not entered; else_ an else clause; begin_r a `begin'/`rescue' in the
-# body; modifier a rescue modifier; raised1 a rescue entered once in a hundred calls (by a raise in the body); loop_break
+# body; begin_tail a `begin'/`rescue' that is the method's last expression (IR_RESCUE_TAIL_RETURN); modifier a rescue modifier; raised1 a rescue entered once in a hundred calls (by a raise in the body); loop_break
 # Kernel#loop left by a break, loop_stop by a StopIteration of an Enumerator (both in the prelude, whose `loop' has a
 # `begin'/`rescue StopIteration'). plain, popt and yield1 have no handler and are the controls.
 $stdout.sync = true
@@ -46,6 +46,14 @@ class H
       0
     end
     b + 1
+  end
+
+  def begin_tail(a)
+    begin
+      a.is_a?(Integer) ? a : 0
+    rescue TypeError
+      0
+    end
   end
 
   def modifier(a) = (a.is_a?(Integer) ? a : raise(TypeError)) rescue 0
@@ -111,6 +119,7 @@ t("ensure", N) { |n| i = 0; c = 0; while i < n; c += h.ensure(i); i += 1; end; c
 t("rescue_e", N) { |n| i = 0; c = 0; while i < n; c += h.rescue_e(i); i += 1; end; c }
 t("else_", N) { |n| i = 0; c = 0; while i < n; c += h.else_(i); i += 1; end; c }
 t("begin_r", N) { |n| i = 0; c = 0; while i < n; c += h.begin_r(i); i += 1; end; c }
+t("begin_tail", N) { |n| i = 0; c = 0; while i < n; c += h.begin_tail(i); i += 1; end; c }
 t("modifier", N) { |n| i = 0; c = 0; while i < n; c += h.modifier(i); i += 1; end; c }
 t("raised1", N / 10) { |n| i = 0; c = 0; while i < n; c += h.raised1(i); i += 1; end; c }
 t("loop_break", N / 5) { |n| i = 0; c = 0; while i < n; c += h.loop_break(i); i += 1; end; c }

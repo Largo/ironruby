@@ -55,9 +55,24 @@ namespace IronRuby.Runtime.Conversions {
         }
 
         public static RubyConversionAction TryGetDefaultConversionAction(RubyContext context, Type/*!*/ parameterType) {
-            var factory = TryGetDefaultConversionAction(parameterType);
-            return factory != null ? factory(context != null ? context.MetaBinderFactory : RubyMetaBinderFactory.Shared) : null;
+            return TryGetDefaultConversionAction(context, parameterType, null);
         }
+
+        /// <summary>
+        /// The conversion of an argument of the library method <paramref name="calleeLabel"/> names (Array#first): a binder
+        /// of its own, whose rule raises its conversion error in that method's frame, as MRI's C method raises it - the
+        /// backtrace starts with `Array#first'. The binder converts as the runtime's one does; only its errors differ.
+        /// </summary>
+        internal static RubyConversionAction TryGetDefaultConversionAction(RubyContext context, Type/*!*/ parameterType, string calleeLabel) {
+            var factory = TryGetDefaultConversionAction(parameterType);
+            return factory != null ? factory(context != null ? context.MetaBinderFactory : RubyMetaBinderFactory.Shared, calleeLabel) : null;
+        }
+
+        /// <summary>
+        /// The frame label of the library method whose argument this binder converts, or null: its rule's errors are then
+        /// raised in that method's frame (see <see cref="RubyMetaBinder"/>.BindNoTiming).
+        /// </summary>
+        internal string CalleeLabel { get; set; }
 
         public static RubyConversionAction/*!*/ GetConversionAction(RubyContext context, Type/*!*/ parameterType, bool allowProtocolConversions) {
             var factory = TryGetConversionAction(parameterType, allowProtocolConversions);
@@ -83,14 +98,14 @@ namespace IronRuby.Runtime.Conversions {
             if (allowProtocolConversion) {
                 var result = TryGetDefaultConversionAction(parameterType);
                 if (result != null) {
-                    return result;
+                    return (factory) => result(factory, null);
                 }
             }
 
             return (factory) => factory.GenericConversionAction(parameterType);
         }
 
-        private static Func<RubyMetaBinderFactory, RubyConversionAction> TryGetDefaultConversionAction(Type/*!*/ parameterType) {
+        private static Func<RubyMetaBinderFactory, string, RubyConversionAction> TryGetDefaultConversionAction(Type/*!*/ parameterType) {
             // TODO: 
             // nullable int (see Array#fill, Sockets:ConvertToSocketFlag, Kernel#open(perm=nil), File.chown, IO#read)
 
@@ -100,53 +115,53 @@ namespace IronRuby.Runtime.Conversions {
             }
 
             switch (parameterType.GetTypeCode()) {
-                case TypeCode.SByte: return (factory) => factory.Conversion<ConvertToSByteAction>();
-                case TypeCode.Byte: return (factory) => factory.Conversion<ConvertToByteAction>();
-                case TypeCode.Int16: return (factory) => factory.Conversion<ConvertToInt16Action>();
-                case TypeCode.UInt16: return (factory) => factory.Conversion<ConvertToUInt16Action>();
-                case TypeCode.Int32: return (factory) => factory.Conversion<ConvertToFixnumAction>();
-                case TypeCode.UInt32: return (factory) => factory.Conversion<ConvertToUInt32Action>();
-                case TypeCode.Int64: return (factory) => factory.Conversion<ConvertToInt64Action>();
-                case TypeCode.UInt64: return (factory) => factory.Conversion<ConvertToUInt64Action>();
-                case TypeCode.Single: return (factory) => factory.Conversion<ConvertToSingleAction>();
-                case TypeCode.Double: return (factory) => factory.Conversion<ConvertToFAction>();
-                case TypeCode.String: return (factory) => factory.Conversion<ConvertToSymbolAction>();
+                case TypeCode.SByte: return (factory, label) => factory.Conversion<ConvertToSByteAction>(label);
+                case TypeCode.Byte: return (factory, label) => factory.Conversion<ConvertToByteAction>(label);
+                case TypeCode.Int16: return (factory, label) => factory.Conversion<ConvertToInt16Action>(label);
+                case TypeCode.UInt16: return (factory, label) => factory.Conversion<ConvertToUInt16Action>(label);
+                case TypeCode.Int32: return (factory, label) => factory.Conversion<ConvertToFixnumAction>(label);
+                case TypeCode.UInt32: return (factory, label) => factory.Conversion<ConvertToUInt32Action>(label);
+                case TypeCode.Int64: return (factory, label) => factory.Conversion<ConvertToInt64Action>(label);
+                case TypeCode.UInt64: return (factory, label) => factory.Conversion<ConvertToUInt64Action>(label);
+                case TypeCode.Single: return (factory, label) => factory.Conversion<ConvertToSingleAction>(label);
+                case TypeCode.Double: return (factory, label) => factory.Conversion<ConvertToFAction>(label);
+                case TypeCode.String: return (factory, label) => factory.Conversion<ConvertToSymbolAction>(label);
             }
 
             if (parameterType == typeof(MutableString)) {
-                return (factory) => factory.Conversion<ConvertToStrAction>();
+                return (factory, label) => factory.Conversion<ConvertToStrAction>(label);
             }
 
             if (parameterType == typeof(BigInteger)) {
-                return (factory) => factory.Conversion<ConvertToBignumAction>();
+                return (factory, label) => factory.Conversion<ConvertToBignumAction>(label);
             }
 
             if (parameterType == typeof(IntegerValue)) {
-                return (factory) => factory.Conversion<ConvertToIntAction>();
+                return (factory, label) => factory.Conversion<ConvertToIntAction>(label);
             }
 
             if (parameterType == typeof(Union<int, MutableString>)) {
-                return (factory) => factory.CompositeConversion(CompositeConversion.ToFixnumToStr);
+                return (factory, label) => factory.CompositeConversion(CompositeConversion.ToFixnumToStr, label);
             }
 
             if (parameterType == typeof(Union<MutableString, int>)) {
-                return (factory) => factory.CompositeConversion(CompositeConversion.ToStrToFixnum);
+                return (factory, label) => factory.CompositeConversion(CompositeConversion.ToStrToFixnum, label);
             }
 
             if (parameterType == typeof(RubyRegex)) {
-                return (factory) => factory.Conversion<ConvertToRegexAction>();
+                return (factory, label) => factory.Conversion<ConvertToRegexAction>(label);
             }
 
             if (parameterType == typeof(IList)) {
-                return (factory) => factory.Conversion<ConvertToArrayAction>();
+                return (factory, label) => factory.Conversion<ConvertToArrayAction>(label);
             }
 
             if (parameterType == typeof(IDictionary<object, object>)) {
-                return (factory) => factory.Conversion<ConvertToHashAction>();
+                return (factory, label) => factory.Conversion<ConvertToHashAction>(label);
             }
 
             if (parameterType == typeof(int?)) {
-                return (factory) => factory.Conversion<TryConvertToFixnumAction>();
+                return (factory, label) => factory.Conversion<TryConvertToFixnumAction>(label);
             }
 
             return null;

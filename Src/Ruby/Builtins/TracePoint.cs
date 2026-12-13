@@ -102,6 +102,10 @@ namespace IronRuby.Builtins {
         private Thread _targetThread;
         private TraceTarget _target;
 
+        // The Ractor that enabled the hook (null: the main Ractor). MRI keeps hooks per Ractor (rb_ractor_hooks): a
+        // TracePoint enabled in one sees only the events of that Ractor's threads.
+        private RactorLocals _ractor;
+
         // A hook of Kernel#set_trace_func or Thread#set_trace_func/add_trace_func: _handler is called
         // with MRI's six arguments rather than with the TracePoint.
         private readonly bool _isTraceFunc;
@@ -143,6 +147,7 @@ namespace IronRuby.Builtins {
                     return;
                 }
                 _enabled = true;
+                _ractor = _context.RactorsStarted ? RactorIsolation.GetNonMain(_context) : null;
                 var list = new List<TracePoint>(_enabledTracePoints);
                 // MRI runs the most recently enabled hook first.
                 list.Insert(0, this);
@@ -261,6 +266,8 @@ namespace IronRuby.Builtins {
 
             var tracePoints = _enabledTracePoints;
             Thread thread = null;
+            RactorLocals ractor = null;
+            bool ractorKnown = false;
 
             // MRI calls the global hooks before the ones enabled for a target.
             for (int pass = 0; pass < 2; pass++) {
@@ -271,6 +278,16 @@ namespace IronRuby.Builtins {
 
                     if (tp._targetThread != null && tp._targetThread != (thread ?? (thread = RubyUtils.CurrentRubyThread))) {
                         continue;
+                    }
+
+                    if (tp._ractor != null || info.Context.RactorsStarted) {
+                        if (!ractorKnown) {
+                            ractor = RactorIsolation.GetNonMain(info.Context);
+                            ractorKnown = true;
+                        }
+                        if (tp._ractor != ractor) {
+                            continue;
+                        }
                     }
 
                     var target = tp._target;
@@ -727,6 +744,7 @@ namespace IronRuby.Builtins {
         private readonly RubyModule _methodModule;
         private readonly string _methodName;
         private readonly BlockDispatcher _block;
+        private readonly RubyLambdaMethodInfo _blockMethod;
         private readonly int _line;
 
         public TraceTarget(RubyModule/*!*/ methodModule, string/*!*/ methodName, int line) {
@@ -738,6 +756,16 @@ namespace IronRuby.Builtins {
         public TraceTarget(BlockDispatcher/*!*/ block, int line) {
             _block = block;
             _line = line;
+        }
+
+        /// <summary>
+        /// A method made by define_method: its :call and :return, and the events of its block. A method defined with
+        /// the same block under another name runs the same code but is another method; MRI hooks its :call and :return
+        /// on the method's definition (rb_hook_list_connect_tracepoint with the bmethod's hooks), so it is not traced.
+        /// </summary>
+        public TraceTarget(RubyLambdaMethodInfo/*!*/ blockMethod, int line)
+            : this(blockMethod.Lambda.Dispatcher, line) {
+            _blockMethod = blockMethod;
         }
 
         public bool Matches(TraceEventInfo/*!*/ info) {
@@ -752,8 +780,14 @@ namespace IronRuby.Builtins {
                         var methodScope = (RubyMethodScope)scope;
                         return _methodName != null && methodScope.DefinitionName == _methodName && methodScope.DeclaringModule == _methodModule;
 
-                    case ScopeKind.Block:
                     case ScopeKind.BlockMethod:
+                        if (scope == info.Scope && (info.Event & (TraceEvents.Call | TraceEvents.Return)) != 0) {
+                            var method = ((RubyBlockScope)scope).BlockFlowControl.Proc.Method;
+                            return _blockMethod != null && method != null && method.HasSameBody(_blockMethod);
+                        }
+                        goto case ScopeKind.Block;
+
+                    case ScopeKind.Block:
                     case ScopeKind.BlockModule:
                         if (_block != null && ((RubyBlockScope)scope).BlockFlowControl.Proc.Dispatcher == _block) {
                             return true;

@@ -760,5 +760,27 @@ p [o].pack(fmt)
 ""A""
 ");
         }
+
+        /// <summary>
+        /// Array#minmax makes max's comparisons before min's, as CRuby's ary_minmax does (it is
+        /// rb_assoc_new(rb_ary_min(...), rb_ary_max(...)), whose arguments the compiler evaluates
+        /// right to left); IronRuby made min's first, which a &lt;=&gt; with an effect could see.
+        /// Found by Util/jit-fuzz.rb's triage.
+        /// </summary>
+        public void Array_MinMaxOrder1() {
+            TestOutput(@"
+class CmpLog
+  attr_reader :v
+  def initialize(v) = @v = v
+  def <=>(o) = ($cmp_log << ""#{v}<=>#{o.v}""; v <=> o.v)
+end
+$cmp_log = []
+p [2, 5, 1, 4].map { |v| CmpLog.new(v) }.minmax.map(&:v)
+puts $cmp_log.join("" "")
+", @"
+[1, 5]
+2<=>5 5<=>1 5<=>4 2<=>5 2<=>1 1<=>4
+");
+        }
     }
 }

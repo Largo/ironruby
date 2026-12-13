@@ -228,7 +228,7 @@ namespace IronRuby.StandardLibrary.Erb {
                 }
                 string className = RubyExceptions.MessageTypeName(context.GetClassName(value));
                 throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't convert {0} to String ({0}#to_s gives {1})",
-                    className, RubyExceptions.MessageTypeName(context.GetClassName(result))));
+                    className, context.GetClassName(result)));
             }
 
             private static Exception/*!*/ CannotConvert(RubyContext/*!*/ context, object value) {

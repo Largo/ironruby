@@ -327,7 +327,7 @@ namespace IronRuby.Builtins {
                 return AsInteger(result);
             }
             throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't convert {0} to Integer ({0}#to_i gives {1})",
-                className, RubyExceptions.MessageTypeName(context.GetClassName(result))));
+                className, context.GetClassName(result)));
         }
 
         /// <summary>
@@ -592,7 +592,7 @@ namespace IronRuby.Builtins {
             }
             string className = RubyExceptions.MessageTypeName(context.GetClassName(value));
             throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("can't convert {0} to String ({0}#to_str gives {1})",
-                className, RubyExceptions.MessageTypeName(context.GetClassName(result))));
+                className, context.GetClassName(result)));
         }
 
         private static bool IsStandardError(RubyContext/*!*/ context, Exception/*!*/ e) {
@@ -1558,6 +1558,24 @@ namespace IronRuby.Builtins {
             return Object.Equals(self, other);
         }
 
+        // An Integer's #hash is Kernel's in MRI too (rb_obj_hash, whose any_hash hashes the value):
+        // Integer.instance_method(:hash).owner is Kernel. Seeded per process, as in MRI (CVE-2011-4815),
+        // and the value Hash lookups use (EqualityComparer).
+        [RubyMethod("hash")]
+        public static int Hash(int self) {
+            return RubyUtils.GetFixnumHashCode(self);
+        }
+
+        [RubyMethod("hash")]
+        public static int Hash(long self) {
+            return RubyUtils.GetIntegerHashCode(self);
+        }
+
+        [RubyMethod("hash")]
+        public static int Hash([NotNull]BigInteger/*!*/ self) {
+            return RubyUtils.GetIntegerHashCode(self);
+        }
+
         // This method is a binder intrinsic and the behavior of the binder needs to be adjusted appropriately if changed.
         [RubyMethod("hash")]
         public static int Hash([NotNull]IRubyObject/*!*/ self) {
@@ -1577,7 +1595,16 @@ namespace IronRuby.Builtins {
         }
 
         // This method is a binder intrinsic and the behavior of the binder needs to be adjusted appropriately if changed.
+        // An Enumerator is a core class whose instances are not Ruby objects, and whose #to_s is Kernel's in MRI too,
+        // "#<Enumerator:0x...>" (see below); a Ruby subclass's instance is an IRubyObject, which the overload above takes.
         [RubyMethod("to_s")]
+        public static MutableString/*!*/ ToS(RubyContext/*!*/ context, object self) {
+            if (self is Enumerator) {
+                return RubyUtils.ObjectToMutableString(context, self);
+            }
+            return ToS(self);
+        }
+
         public static MutableString/*!*/ ToS(object self) {
             return self == null ? MutableString.CreateEmpty() : MutableString.Create(self.ToString(), RubyEncoding.UTF8);
         }
@@ -1614,7 +1641,12 @@ namespace IronRuby.Builtins {
             // and so does a BasicObject, which has no #to_s to fall back to at all.
             // BasicObject is a library class rather than one defined in Ruby, so it needs naming
             // alongside Object: it is the one class whose instances have no #to_s to fall back to.
-            if ((cls = context.GetClassOf(self)).IsRubyClass || cls.IsObjectClass || cls == context.BasicObjectClass) {
+            // A library class (Fiddle::Handle, SQLite3::Database, Puma::MiniSSL::Engine...) is a T_OBJECT or
+            // T_DATA in MRI, inspected by rb_obj_inspect too: its instance variables, or "#<Class:0x...>",
+            // never its #to_s (for a class over a CLR type, the type's ToString). An object of a CLR class
+            // that is no library's keeps its #to_s.
+            if ((cls = context.GetClassOf(self)).IsRubyClass || cls.IsObjectClass || cls == context.BasicObjectClass ||
+                self is IRubyObject || (cls.Restrictions & (ModuleRestrictions.NoUnderlyingType | ModuleRestrictions.NoNameMapping)) != 0) {
                 return RubyUtils.InspectObject(inspectStorage, tosConversion, self);
             } else {
                 var site = tosConversion.GetSite(ConvertToSAction.Make(context));
@@ -1809,33 +1841,45 @@ namespace IronRuby.Builtins {
 
         /// <summary>
         /// The prelude's "does obj answer this message" (the conversions in rational.rb and complex.rb ask it of
-        /// whatever they are handed - a BasicObject included, which has no #respond_to?): true if obj has the method
-        /// in any visibility, otherwise what its #respond_to? says if it has a public or protected one. An object
-        /// that can have no singleton class (an Integer, a Float, a Symbol, a frozen String) is asked #respond_to?.
+        /// whatever they are handed - a BasicObject included, which has no #respond_to?), as MRI's rb_check_funcall decides
+        /// whether to call a conversion: what a public or protected #respond_to? other than Kernel's says; otherwise true if
+        /// obj has the method in any visibility, else what its #respond_to? says if it has a public or protected one.
         /// The lookup is the one `class &lt;&lt; obj; self; end.method_defined?' made, but on the class obj has - its
         /// singleton class only if it already has one: making one to ask through gave every value converted (each
         /// Rational of every Time#subsec) a class of its own, which each call site it reached then had to bind afresh.
         /// </summary>
         [RubyMethod("__ir_responds_to__", RubyMethodAttributes.PrivateInstance)]
         public static bool RespondsTo(ConversionStorage<string>/*!*/ stringCast, RespondToStorage/*!*/ respondToStorage,
+            CallSiteStorage<Func<CallSite, object, object, object, object>>/*!*/ respondToPrivateStorage,
             object self, object obj, object methodName) {
 
             var context = respondToStorage.Context;
             var respondToSite = respondToStorage.GetCallSite();
-            if (!RubyUtils.CanDefineSingletonMethod(obj)) {
-                return Protocols.IsTrue(respondToSite.Target(respondToSite, obj, methodName));
-            }
 
-            // method_defined? || private_method_defined?, as Module#method_defined? answers them:
+            // MRI's rb_check_funcall (check_funcall_respond_to), for every object, a frozen String as an unfrozen
+            // one: a #respond_to? other than Kernel's is asked, and its answer stands; with Kernel's, the method in
+            // any visibility (method_defined? || private_method_defined?), or else what #respond_to? says
+            // (respond_to_missing?).
             string name = Protocols.CastToSymbol(stringCast, methodName);
             RubyClass cls = context.GetImmediateClassOf(obj);
+            var respondTo = GetDefinedVisibility(cls, "respond_to?");
+            bool askable = respondTo == RubyMethodVisibility.Public || respondTo == RubyMethodVisibility.Protected;
+            // An override is asked in any visibility, as vm_call0 calls it in MRI: a private #respond_to? that
+            // answers false keeps a private #to_int from converting. MRI's check_funcall_respond_to passes
+            // (name, true) unless the override takes exactly one argument.
+            if (respondTo != RubyMethodVisibility.None && !IsKernelLibraryMethod(context, cls, "respond_to?")) {
+                var method = cls.ResolveMethod("respond_to?", VisibilityContext.AllVisible);
+                if (method.Found && method.Info.GetArity() == 1) {
+                    var oneSite = respondToStorage.GetCallSite("respond_to?", new RubyCallSignature(1, RubyCallFlags.HasImplicitSelf));
+                    return Protocols.IsTrue(oneSite.Target(oneSite, obj, methodName));
+                }
+                var twoSite = respondToPrivateStorage.GetCallSite("respond_to?", new RubyCallSignature(2, RubyCallFlags.HasImplicitSelf));
+                return Protocols.IsTrue(twoSite.Target(twoSite, obj, methodName, true));
+            }
             if (GetDefinedVisibility(cls, name) != RubyMethodVisibility.None) {
                 return true;
             }
-
-            var respondTo = GetDefinedVisibility(cls, "respond_to?");
-            return (respondTo == RubyMethodVisibility.Public || respondTo == RubyMethodVisibility.Protected) &&
-                Protocols.IsTrue(respondToSite.Target(respondToSite, obj, methodName));
+            return askable && Protocols.IsTrue(respondToSite.Target(respondToSite, obj, methodName));
         }
 
         // IR_PLAIN_TO_S=0 sends every Kernel#String through the prelude's __ir_string__.
@@ -2046,10 +2090,22 @@ namespace IronRuby.Builtins {
 
         // thread-safe:
         [RubyMethod("is_a?")]
-        [RubyMethod("kind_of?")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static bool IsKindOf(RubyContext/*!*/ context, object self, object other) {
             var module = RequireModule(context, other);
             return module.Context.IsKindOf(self, module);
+        }
+
+        // MRI defines is_a? and kind_of? with one C function, and names the frame by the name called (`class or module
+        // required' from Kernel#kind_of?): a method of its own for the name (see SameRubyMethodAttribute)
+        [RubyMethod("kind_of?")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        [SameRubyMethod("IsKindOf")]
+        public static bool IsKindOfCalledKindOf(RubyContext/*!*/ context, object self, object other) {
+            // not a tail call, which would leave this frame out
+            bool result = IsKindOf(context, self, other);
+            GC.KeepAlive(other);
+            return result;
         }
 
         // thread-safe:

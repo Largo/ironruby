@@ -166,6 +166,7 @@ namespace IronRuby.StandardLibrary.Fiddle {
             #region Construction
 
             [RubyConstructor]
+            [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
             public static object Create(BlockParam block, RubyClass/*!*/ self, [DefaultParameterValue(null)]object library,
                 [DefaultParameterValue(RTLD_LAZY_GLOBAL)]int flags) {
 

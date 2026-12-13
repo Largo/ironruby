@@ -779,6 +779,7 @@ namespace IronRuby.StandardLibrary.CoolIo {
             }
 
             [RubyConstructor]
+            [MethodImpl(MethodImplOptions.NoInlining)]
             public static Watcher/*!*/ Create(RubyClass/*!*/ self, params object[]/*!*/ args) {
                 throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRuntimeError("watcher base class should not be initialized directly"));
             }
@@ -1017,6 +1018,7 @@ namespace IronRuby.StandardLibrary.CoolIo {
             }
 
             [RubyConstructor]
+            [MethodImpl(MethodImplOptions.NoInlining)]
             public static IOWatcher/*!*/ Create(RespondToStorage/*!*/ respondToStorage,
                 CallSiteStorage<Func<CallSite, object, object>>/*!*/ toIoStorage,
                 ConversionStorage<MutableString>/*!*/ stringCast,
@@ -1150,6 +1152,7 @@ namespace IronRuby.StandardLibrary.CoolIo {
             }
 
             [RubyConstructor]
+            [MethodImpl(MethodImplOptions.NoInlining)]
             public static TimerWatcher/*!*/ Create(ToFloatStorage/*!*/ floatConversion,
                 RubyClass/*!*/ self, object interval, [Optional]object repeating) {
                 var result = new TimerWatcher(self);
@@ -1359,6 +1362,7 @@ namespace IronRuby.StandardLibrary.CoolIo {
             }
 
             [RubyConstructor]
+            [MethodImpl(MethodImplOptions.NoInlining)]
             public static StatWatcher/*!*/ Create(ToFloatStorage/*!*/ floatConversion,
                 ConversionStorage<MutableString>/*!*/ stringCast,
                 RubyClass/*!*/ self, object path, [Optional]object interval) {
@@ -1837,6 +1841,7 @@ namespace IronRuby.StandardLibrary.CoolIo {
             }
 
             [RubyConstructor]
+            [MethodImpl(MethodImplOptions.NoInlining)]
             public static Buffer/*!*/ Create(NodeSizeStorage/*!*/ storage, ConversionStorage<int>/*!*/ fixnumCast, RubyClass/*!*/ self, [Optional]object size) {
                 var result = new Buffer(self);
                 Initialize(storage, fixnumCast, result, size);

@@ -36,6 +36,7 @@ namespace IronRuby.StandardLibrary.Sockets {
         }
 
         [RubyConstructor]
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public static UDPSocket/*!*/ CreateUDPSocket(ConversionStorage<MutableString>/*!*/ stringCast, ConversionStorage<int>/*!*/ fixnumCast, 
             RubyClass/*!*/ self, [DefaultParameterValue(null)]object family) {
             return new UDPSocket(self.Context, CreateSocket(ConvertToAddressFamily(stringCast, fixnumCast, family)));

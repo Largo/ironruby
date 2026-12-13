@@ -73,6 +73,7 @@ namespace IronRuby.StandardLibrary.Fiddle {
             #region Construction
 
             [RubyConstructor]
+            [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
             public static Closure/*!*/ Create(BinaryOpStorage/*!*/ methodStorage, UnaryOpStorage/*!*/ toProcStorage,
                 ConversionStorage<int>/*!*/ fixnumCast, RubyClass/*!*/ self, object returnType, object argTypes,
                 [DefaultParameterValue(null)]object abi) {

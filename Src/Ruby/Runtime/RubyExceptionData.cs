@@ -189,6 +189,10 @@ namespace IronRuby.Runtime {
         private int _calleeLine;
         private string _calleeLabel;
 
+        // The library method whose argument's conversion called the method above (`[1].first(o)' with `def o.to_int(x)'):
+        // its frame follows that method's in the backtrace, as in MRI.
+        private string _outerCalleeLabel;
+
         [NonSerialized]
         private CallSite<Func<CallSite, RubyContext, Exception, RubyArray, object>> _setBacktraceCallSite;
 
@@ -861,6 +865,9 @@ namespace IronRuby.Runtime {
                 if (_capturedTrace == captured) {
                     _backtrace = captured.Build();
                     _capturedTrace = null;
+                    if (_outerCalleeLabel != null && _backtrace != null) {
+                        _backtrace.Insert(0, RubyStackTraceBuilder.FormatCalleeFrame(_backtrace, null, 0, _outerCalleeLabel));
+                    }
                     if (_calleeLabel != null && _backtrace != null) {
                         _backtrace.Insert(0, RubyStackTraceBuilder.FormatCalleeFrame(_backtrace, _calleeFile, _calleeLine, _calleeLabel));
                     }
@@ -928,6 +935,12 @@ namespace IronRuby.Runtime {
         }
 
         internal void SetCalleeFrame(string file, int line, string/*!*/ label) {
+            // a library method's frame for an error a Ruby method's frame was set for already: the error was raised for a method
+            // the library method's argument conversion called (RubyMetaBinder.CalleeFrameRewriter), and both frames are shown
+            if (file == null && _calleeFile != null && _calleeLabel != null) {
+                _outerCalleeLabel ??= label;
+                return;
+            }
             _calleeFile = file;
             _calleeLine = line;
             _calleeLabel = label;
@@ -1106,6 +1119,14 @@ namespace IronRuby.Runtime {
             newInstanceData._backtrace = instanceData._backtrace;
             newInstanceData._capturedTrace = instanceData._capturedTrace;
             newInstanceData._pendingCatchSite = instanceData._pendingCatchSite;
+            // the frames an arity error has for the method it was raised for (SetCalleeFrame), put in front of a captured trace
+            // when it is formatted (FormatCapturedTrace): a trace formatted already has them
+            if (instanceData._capturedTrace != null) {
+                newInstanceData._calleeFile = instanceData._calleeFile;
+                newInstanceData._calleeLine = instanceData._calleeLine;
+                newInstanceData._calleeLabel = instanceData._calleeLabel;
+                newInstanceData._outerCalleeLabel = instanceData._outerCalleeLabel;
+            }
             if (captured && !newInstanceData.HasBuiltinSetBacktrace(context)) {
                 newInstanceData.CallRedefinedSetBacktrace(context);
             }

@@ -655,6 +655,129 @@ p f.sum(true, [3, 9, 1]) { |x| -x }
         }
 
         /// <summary>
+        /// A hot `for' over an Array or an Integer Range is outlined into the iterator's loop (BlockLoopSite, IR_FOR_LOOP_OSR): its
+        /// variable is the method's local, assigned by the copy and kept after the loop; the body's locals likewise; the loop's
+        /// value is the receiver; an element of another type part way and a raise leave the locals as the block would;
+        /// caller from the body sees the block's frame and the iterator's.
+        /// </summary>
+        public void LightFrame_ForLoopOutlined1() {
+            int specialized = IronRuby.Runtime.Osr.OsrLoopSite.Specialized;
+            TestOutput(@"
+require 'ruby4'
+class F
+  def sum(list)
+    s = 0
+    r = for e in list
+      s += e
+      last = e * 2
+    end
+    [s, e, last, r.equal?(list)]
+  end
+  def range(n)
+    s = 0
+    for i in 1..n
+      s += i
+    end
+    [s, i]
+  end
+  def mixed(list)
+    s = 0
+    for e in list
+      s += e
+    end
+    [s, e]
+  rescue TypeError
+    [:type_error, s, e]
+  end
+  def callers(list)
+    seen = nil
+    for e in list
+      seen = caller_locations(0, 3).map(&:label) if e == list.last
+    end
+    seen
+  end
+end
+f = F.new
+a = (1..200).to_a
+r = nil
+300.times { |i| r = [f.sum(a + [i % 2]), f.range(150 + i % 2), f.mixed(a), f.callers(a)] }
+p r
+p f.sum([]), f.range(0), f.mixed(a + [0.5]), f.mixed(a + [nil] + a)
+", @"
+[[20101, 1, 2, true], [11476, 151], [20100, 200], [""block in F#callers"", ""Array#each"", ""F#callers""]]
+[0, nil, nil, true]
+[0, nil]
+[20100.5, 0.5]
+[:type_error, 20100, nil]
+");
+            int specializedHere = IronRuby.Runtime.Osr.OsrLoopSite.Specialized - specialized;
+            Assert(specializedHere >= 3, System.String.Format("loops specialized: {0} (expected 3)", specializedHere));
+        }
+
+        /// <summary>
+        /// `self::C' and `k::C' in the typed body (JitRuntime.ExpressionQualifiedConstant): the constant the generic bodies cached
+        /// for the module, from the last few modules they read; a constant set again, removed or made private, a subclass's own,
+        /// and a qualifier that is not a module go back to the generic body, which answers as MRI does.
+        /// </summary>
+        public void JitCore_QualifiedConstant1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+def tq(x) = (x.call rescue [$!.class, $!.message])
+class QA; C = :qa; def self.c = self::C; def m(k) = k::C; end
+class QB < QA; C = :qb; end
+class QC < QA; end
+r = nil
+400.times { |i| r = [QA.c, QB.c, QC.c, QA.new.m(i.odd? ? QA : QB)] }
+p r
+QC.const_set(:C, :qc)
+QA.send(:remove_const, :C); QA.const_set(:C, :qa2)
+p [QA.c, QB.c, QC.c]
+p tq(-> { QA.new.m(5) }), tq(-> { QA.new.m(nil) })
+QC.private_constant(:C)
+p tq(-> { QC.c })
+", @"
+[:qa, :qb, :qa, :qa]
+[:qa2, :qb, :qc]
+[TypeError, ""5 is not a class/module""]
+[TypeError, ""nil is not a class/module""]
+[NameError, ""private constant QC::C referenced""]
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 1, System.String.Format("methods specialized: {0} (expected 1)", specializedHere));
+        }
+
+        /// <summary>
+        /// `v.class' and `self.class::C' in the typed body (JitRuntime.ClassOfValue): Kernel#class's answer for every kind of
+        /// value, a singleton class left out; a BasicObject and a class with a `class' of its own go back to the generic body.
+        /// </summary>
+        public void JitCore_ClassCall1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+def tq(x) = (x.call rescue [$!.class, $!.message])
+class KC; C = :kc; def k(v) = v.class; def sc = self.class::C; end
+class KD < KC; C = :kd; end
+o, d = KC.new, KD.new
+r = nil
+400.times { |i| r = [o.k(i), o.k(1.5), o.k(nil), o.k(:s), o.k(d), o.sc, d.sc] }
+p r
+s = Object.new
+def s.z = 1
+p o.k(s), o.k(KC), tq(-> { o.k(BasicObject.new) })
+class KD; def class; :mine; end; end
+p o.k(d), tq(-> { d.sc })
+", @"
+[Integer, Float, NilClass, Symbol, KD, :kc, :kd]
+Object
+Class
+[NoMethodError, ""undefined method 'class' for an instance of BasicObject""]
+:mine
+[TypeError, "":mine is not a class/module""]
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 2, System.String.Format("methods specialized: {0} (expected 2)", specializedHere));
+        }
+
+        /// <summary>
         /// Float instance variables the typed code stores raw (RubyInstanceData, "Float locations"): `@x op= f',
         /// `@x = f' and `o.x = f' hot, then everything generic reads, copies, replaces or refuses the raw value.
         /// </summary>
@@ -803,6 +926,184 @@ p q
 ");
             int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
             Assert(specializedHere >= 8, System.String.Format("methods specialized: {0} (expected at least 8)", specializedHere));
+        }
+
+        // `i.is_a?(C)', `i.kind_of?(C)', `i.instance_of?(C)' and `C === i' of an Integer the body holds unboxed: the box a
+        // type test takes (JitCompiler.BoxForTest, IR_JIT_TESTED_BOXES) answers as CRuby does, cold, hot, after Integer
+        // includes a module, while it has an is_a? of its own and after String gets a === of its own.
+        public void JitCore_TestedBoxes1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+module TbMark; end
+class TbTests
+  def isa(i) = i.is_a?(Integer)
+  def kindof(i) = i.kind_of?(Comparable)
+  def insof(i) = i.instance_of?(Integer)
+  def marked(i) = i.is_a?(TbMark)
+  def caseeq(i) = Integer === i
+  def caseeq_s(i) = String === i
+  def all(i) = [isa(i), kindof(i), insof(i), marked(i), caseeq(i), caseeq_s(i)]
+end
+t = TbTests.new
+p t.all(1), t.all(5000)
+r = nil
+300.times { |i| r = t.all(i * 1000) }
+p r, t.all(-3), t.all(2**40), t.all(nil)
+class Integer; include TbMark; end
+p t.all(7)
+class Integer; def is_a?(m) = m == String; end
+p t.all(8)
+class Integer; remove_method :is_a?; end
+def String.===(o) = o == 9
+p t.all(9), t.all(10)
+", @"
+[true, true, true, false, true, false]
+[true, true, true, false, true, false]
+[true, true, true, false, true, false]
+[true, true, true, false, true, false]
+[true, true, true, false, true, false]
+[false, false, false, false, false, false]
+[true, true, true, true, true, false]
+[false, true, true, false, true, false]
+[true, true, true, true, true, true]
+[true, true, true, true, true, false]
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 6, System.String.Format("methods specialized: {0} (expected at least 6)", specializedHere));
+        }
+
+        // An element store of a typed body (RubyArray.JitReplaceElement, inlined, storing into an exact object[] without
+        // the covariance check: IR_JIT_ARRAY_STORE): hot, then into an array whose storage does not start at its first
+        // slot (after shift), a subclass with a []= of its own, a frozen array, an index past the end and one before the
+        // start - what CRuby 4.0.10 does.
+        public void JitCore_ArrayStore1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+class AsStore
+  def initialize(a); @a = a; end
+  attr_accessor :a
+  def swap(i, j); tmp = @a[i]; @a[i] = @a[j]; @a[j] = tmp; end
+  def put(i, v); @a[i] = v; nil; end
+end
+class AsLoud < Array
+  def []=(i, v); super(i, v * 10); end
+end
+s = AsStore.new((1..6).to_a)
+3000.times { |n| s.swap(n % 6, (n * 5) % 6); s.put(n % 6, n) }
+p s.a
+s.a.shift
+s.put(0, :first)
+s.put(-1, :last)
+p s.a
+s.a = AsLoud.new([1, 2, 3])
+s.swap(0, 2)
+p s.a
+s.a = [7, 8].freeze
+p [(s.put(0, 1) rescue $!.class), s.a]
+s.a = [1]
+s.put(3, :grown)
+p s.a, (s.put(-9, 0) rescue $!.class)
+", @"
+[2994, 2, 3, 2997, 2998, 2999]
+[:first, 3, 2997, 2998, :last]
+[30, 2, 10]
+[FrozenError, [7, 8]]
+[1, nil, nil, :grown]
+IndexError
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 2, System.String.Format("methods specialized: {0} (expected at least 2)", specializedHere));
+        }
+
+        // A typed body's Integer narrowing inlined (JitRuntime.AddInt, SubInt, MulInt, DemoteToInt, NarrowLong:
+        // IR_JIT_INLINE_NARROW): sums, differences, products, decrements, stores and returns that cross the Int32 range
+        // after the methods ran hot deopt where the calls did, and give what CRuby 4.0.10 gives.
+        public void JitCore_InlineNarrow1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+
+def t(label)
+  print label.ljust(64), ' => '
+  begin
+    v = yield
+    puts ""#{v.inspect} (#{v.class})""
+  rescue Exception => e
+    puts ""#{e.class}: #{e.message}""
+  end
+end
+
+N = 3000
+MAX = 2**31 - 1
+MIN = -2**31
+
+class Nar
+  def initialize; @count = 0; @v = Array.new(4, 0); end
+  attr_reader :count
+  def dec(n); n1 = n - 1; take(n1); end
+  def inc(n); n1 = n + 1; take(n1); end
+  def mul(a, b); c = a * b; take(c); end
+  def take(x) = x
+  def sum3(a, b, c) = a + b + c
+  def bump(k) = (@count += k)
+  def store(i, x); @v[i] = x - 1; @v[i]; end
+  def countdown(n)
+    r = []
+    n1 = n - 1
+    n1.downto(n - 3) { |i| r << i - 1 }
+    r
+  end
+  def loop_sum(n, step)
+    s = 0
+    i = 0
+    while i < n
+      s += step
+      i += 1
+    end
+    s
+  end
+  def deep(n)
+    return n if n <= 0
+    m = n - 1
+    deep(m) + 1
+  end
+end
+
+o = Nar.new
+N.times do |k|
+  o.dec(k); o.inc(k); o.mul(k, 3); o.sum3(k, 1, 2); o.bump(1); o.store(k % 4, k)
+  o.countdown(k % 50 + 3); o.loop_sum(10, k); o.deep(k % 20)
+end
+
+t('n - 1 at Int32 min') { [o.dec(MIN), o.dec(MIN + 1), o.dec(0)] }
+t('n + 1 at Int32 max') { [o.inc(MAX), o.inc(MAX - 1), o.inc(-1)] }
+t('a product past Int32 and past Int64') { [o.mul(MAX, 2), o.mul(65_536, 65_536), o.mul(2**62, 4), o.mul(-MAX, MAX)] }
+t('a sum of three past Int32') { [o.sum3(MAX, 1, 1), o.sum3(MIN, -1, 0), o.sum3(2**62, 2**62, 2**62)] }
+t('an ivar counter stepping past Int32') { o.bump(MAX); [o.count, o.bump(MAX), o.bump(-2 * MAX)] }
+t('an element store of a value past Int32') { [o.store(0, MIN), o.store(1, 2**63), o.store(2, 7)] }
+t('downto around the Int32 limits') { [o.countdown(MIN + 2), o.countdown(MAX), o.countdown(5)] }
+t('a loop summing past Int32 and Int64') { [o.loop_sum(4, MAX), o.loop_sum(3, 2**62), o.loop_sum(5, 7)] }
+t('recursion handing on a decrement') { [o.deep(25), o.deep(-3)] }
+t('identities and classes after the boundary') {
+  a = o.inc(MAX)
+  b = o.dec(MIN)
+  [a.class, b.class, a == 2**31, b == -2**31 - 1, o.inc(5).equal?(6), o.dec(MAX + 1).equal?(MAX), { o.inc(1) => :k }[2]]
+}
+t('hot again after deopting') { r = 0; N.times { |k| r += o.dec(k) + o.inc(k) }; r }
+", @"
+n - 1 at Int32 min                                               => [-2147483649, -2147483648, -1] (Array)
+n + 1 at Int32 max                                               => [2147483648, 2147483647, 0] (Array)
+a product past Int32 and past Int64                              => [4294967294, 4294967296, 18446744073709551616, -4611686014132420609] (Array)
+a sum of three past Int32                                        => [2147483649, -2147483649, 13835058055282163712] (Array)
+an ivar counter stepping past Int32                              => [2147486647, 4294970294, 3000] (Array)
+an element store of a value past Int32                           => [-2147483649, 9223372036854775807, 6] (Array)
+downto around the Int32 limits                                   => [[-2147483648, -2147483649, -2147483650], [2147483645, 2147483644, 2147483643], [3, 2, 1]] (Array)
+a loop summing past Int32 and Int64                              => [8589934588, 13835058055282163712, 35] (Array)
+recursion handing on a decrement                                 => [25, -3] (Array)
+identities and classes after the boundary                        => [Integer, Integer, true, true, true, true, :k] (Array)
+hot again after deopting                                         => 8997000 (Integer)
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 5, System.String.Format("methods specialized: {0} (expected at least 5)", specializedHere));
         }
 
         public void JitCore_FloatIVars1() {
@@ -1227,6 +1528,654 @@ p seen.uniq
 ");
             int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
             Assert(specializedHere >= 4, System.String.Format("methods specialized: {0} (expected at least 4)", specializedHere));
+        }
+
+        /// <summary>
+        /// ObjectSpace._id2ref turns every kind of id back into its object, as MRI's id2ref does: Integers (2n + 1),
+        /// flonums, Symbols (low byte 0x0c), and any other object asked for its id (multiples of 8, looked up in the
+        /// runtime's weak table). Ids it never gave out raise RangeError with MRI's messages.
+        /// </summary>
+        public void ObjectSpace_Id2RefRoundTrip1() {
+            TestOutput(@"
+Warning[:deprecated] = false
+o = Object.new
+p o.object_id % 8
+[:a.object_id + 256, o.object_id + 1000, 2**80].each do |i|
+  begin
+    ObjectSpace._id2ref(i)
+  rescue RangeError => e
+    puts e.message.sub(/\A\d+ /, ""N "").sub(/0x\h+/, ""0x.."")
+  end
+end
+s = ""str""
+big = 2**70
+[1, -1, 2**40, nil, :a, :""dyn#{1}"", 1.5, 0.0, o, s, big].each do |x|
+  p ObjectSpace._id2ref(x.object_id).equal?(x) || ObjectSpace._id2ref(x.object_id) == x
+end
+", @"
+0
+0x.. is not a symbol id value
+N is not an id value
+N is not an id value
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+");
+        }
+
+        /// <summary>
+        /// A yield without a block evaluates its arguments first and then raises LocalJumpError, as CRuby does (vm_invoke_block
+        /// finds no block after the arguments are on the stack): their effects come first, and an error in one is the one
+        /// raised. Plain, splat and keyword arguments, `**h', a yield in a block and in eval (YieldCall), and a typed body
+        /// (JitCompiler.EmitYield). The BlockParam, which raises, was made before the arguments.
+        /// </summary>
+        public void Yield_ArgumentsBeforeNoBlock1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+$log = []
+def t(label)
+  r = begin; yield; rescue => e; e.class; end
+  puts ""#{label}: #{r} #{$log.inspect}""
+  $log = []
+end
+def note(x) = ($log << x; x)
+class YaArgs
+  def plain(a) = yield(note(:a), a + 1)
+  def splat(a) = yield(*note(a))
+  def kw(a) = yield(note(:k), k: a + 1)
+  def kwsplat(h) = yield(note(:x), **note(h))
+  def inblock(a) = [1].each { yield(note(:b), a + 1) }
+  def ineval(a) = eval(""yield(note(:e), a + 1)"")
+  def typed(x)
+    yield((@c = x), x * 2)
+  end
+  attr_reader :c
+end
+o = YaArgs.new
+300.times { o.typed(1) { } }
+t('plain nil') { o.plain(nil) }
+t('plain 1') { o.plain(1) }
+t('splat') { o.splat([1, 2]) }
+t('kw nil') { o.kw(nil) }
+t('kwsplat') { o.kwsplat({z: 1}) }
+t('inblock nil') { o.inblock(nil) }
+t('inblock 1') { o.inblock(1) }
+t('eval') { o.ineval(1) }
+t('typed') { o.typed(7) }
+p o.c
+", @"
+plain nil: NoMethodError [:a]
+plain 1: LocalJumpError [:a]
+splat: LocalJumpError [[1, 2]]
+kw nil: NoMethodError [:k]
+kwsplat: LocalJumpError [:x, {z: 1}]
+inblock nil: NoMethodError [:b]
+inblock 1: LocalJumpError [:b]
+eval: LocalJumpError [:e]
+typed: LocalJumpError []
+7
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 1, System.String.Format("methods specialized: {0} (expected at least 1)", specializedHere));
+        }
+
+        /// <summary>
+        /// Attribute reads and writes through a chain of attr_reader reads in a typed body (IR_JIT_ATTR_CHAINS): red-black
+        /// tree rotations' `x.parent.left = y', sampled through the reader before them or, where the profile saw only nil,
+        /// bound to the accessor every class agrees on; then a nil link, another class, a singleton reader, a frozen link and
+        /// method_missing, which must deopt or raise as CRuby does (Util/jit-attr-chain-matrix.rb has the redefinitions).
+        /// </summary>
+        public void JitCore_AttrChains1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+def t(label)
+  print label.ljust(64), ' => '
+  begin
+    v = yield
+    puts ""#{v.inspect} (#{v.class})""
+  rescue Exception => e
+    puts ""#{e.class}: #{e.message.sub(/ for an instance of .*| for #<.*/, '')}""
+  end
+end
+
+N = 2000
+
+class CNode
+  attr_accessor :parent, :left, :right, :color, :key
+  def initialize(key, color = :red); @key = key; @color = color; @parent = nil; @left = nil; @right = nil; end
+  def inspect = ""N#{@key}""
+end
+
+class Ops
+  def grand_color(x) = x.parent.parent.color
+  def parent_color(x) = x.parent.color
+  def paint_parent(x, c); x.parent.color = c; x.parent.color; end
+  def link_left(x, y); x.parent.left = y; y; end
+  def deep(x) = x.parent.left.key
+  def relink(x, y); x.left.parent = y if x.left; x.left && x.left.parent; end
+  def uncle(x)
+    if x.parent.equal?(x.parent.parent.left)
+      x.parent.parent.right
+    else
+      x.parent.parent.left
+    end
+  end
+  def rotate_left(root, x)
+    y = x.right
+    x.right = y.left
+    y.left.parent = x if y.left
+    y.parent = x.parent
+    if x.parent
+      if x.equal?(x.parent.left)
+        x.parent.left = y
+      else
+        x.parent.right = y
+      end
+    else
+      root = y
+    end
+    y.left = x
+    x.parent = y
+    root
+  end
+end
+
+def family
+  g = CNode.new(1, :black); p = CNode.new(2); u = CNode.new(3, :black); c = CNode.new(4)
+  g.left = p; g.right = u; p.parent = g; u.parent = g; p.left = c; c.parent = p
+  [g, p, u, c]
+end
+
+o = Ops.new
+N.times do |k|
+  _g, _p, _u, c = family
+  o.grand_color(c); o.parent_color(c); o.paint_parent(c, k.even? ? :red : :black); o.link_left(c, CNode.new(k))
+  o.deep(c); o.uncle(c); r = CNode.new(k); r.left = CNode.new(-k) if k % 3 == 1; o.relink(r, c)
+  a = CNode.new(10, :black); b = CNode.new(20); d = CNode.new(15)
+  a.right = b; b.parent = a; b.left = d; d.parent = b
+  o.rotate_left(a, a)
+end
+
+t('reads through two and three readers, hot') { _g, _p, _u, c = family; [o.grand_color(c), o.parent_color(c), o.deep(c), o.uncle(c)] }
+t('a write through a reader') { _g, p, _u, c = family; [o.paint_parent(c, :black), p.color, o.link_left(c, :z), p.left] }
+t('a rotation, then the tree') {
+  a = CNode.new(10, :black); b = CNode.new(20); d = CNode.new(15)
+  a.right = b; b.parent = a; b.left = d; d.parent = b
+  root = o.rotate_left(a, a)
+  [root, root.left, root.left.right, d.parent, a.parent, root.parent]
+}
+t('a rotation below a parent, left and right side') {
+  top = CNode.new(0, :black); a = CNode.new(10); b = CNode.new(20)
+  top.right = a; a.parent = top; a.right = b; b.parent = a
+  r1 = o.rotate_left(top, a)
+  top2 = CNode.new(30, :black); a2 = CNode.new(10); b2 = CNode.new(20)
+  top2.left = a2; a2.parent = top2; a2.right = b2; b2.parent = a2
+  r2 = o.rotate_left(top2, a2)
+  [r1, top.right, b.left, r2, top2.left, b2.parent]
+}
+t('a chain the profile saw only nil in, then nodes and others') {
+  # the compiled store on a node first, before the classes below move the method version (an Up's `parent=' is no
+  # accessor: once it is defined, relink is compiled again only without the unsampled store)
+  a = CNode.new(1); a.left = CNode.new(2)
+  r = [o.relink(a, :n), a.left.parent, o.relink(a, :n2)]
+  Object.const_set(:Up, Class.new { attr_reader :up; def parent=(v); @up = v; end; def parent = [:up, @up] })
+  u = CNode.new(3); u.left = Up.new; w = CNode.new(4); w.left = Struct.new(:parent).new(0)
+  r + [o.relink(u, :m), u.left.up, o.relink(w, :s), o.relink(CNode.new(5), :none)]
+}
+t('a nil link in the chain') { c = CNode.new(9); [(o.parent_color(c) rescue $!.class), (o.paint_parent(c, :x) rescue $!.class), (o.grand_color(c) rescue $!.class)] }
+t('an object of another class in the chain') {
+  s = Struct.new(:parent, :color, :left, :key).new(nil, :struct, nil, 7)
+  c = CNode.new(5); c.parent = s
+  [o.parent_color(c), o.paint_parent(c, :blue), s.color, o.link_left(c, :q), s.left]
+}
+t('a link that is not a node at all') { c = CNode.new(5); c.parent = 42; [(o.parent_color(c) rescue $!.class), (o.paint_parent(c, :x) rescue $!.class)] }
+t('a singleton reader on one link') {
+  _g, p, _u, c = family
+  def p.color = :singleton
+  [o.parent_color(c), o.grand_color(c)]
+}
+t('a frozen link') { _g, p, _u, c = family; p.freeze; [(o.paint_parent(c, :x) rescue $!.class), p.color] }
+t('method_missing on a link') {
+  mm = Class.new { def method_missing(n, *a) = [:mm, n, *a]; def respond_to_missing?(*) = true }.new
+  c = CNode.new(5); c.parent = mm
+  [o.parent_color(c), o.paint_parent(c, :w)]
+}
+t('hot again after the redefinitions') {
+  r = nil
+  N.times { _g, _p, _u, c = family; r = [o.grand_color(c), o.parent_color(c), o.deep(c)] }
+  r
+}
+", @"
+reads through two and three readers, hot                         => [:black, :red, 4, N3] (Array)
+a write through a reader                                         => [:black, :black, :z, :z] (Array)
+a rotation, then the tree                                        => [N20, N10, N15, N10, N20, nil] (Array)
+a rotation below a parent, left and right side                   => [N0, N20, N10, N30, N20, N30] (Array)
+a chain the profile saw only nil in, then nodes and others       => [:n, :n, :n2, [:up, :m], :m, :s, nil] (Array)
+a nil link in the chain                                          => [NoMethodError, NoMethodError, NoMethodError] (Array)
+an object of another class in the chain                          => [:struct, :blue, :blue, :q, :q] (Array)
+a link that is not a node at all                                 => [NoMethodError, NoMethodError] (Array)
+a singleton reader on one link                                   => [:singleton, :black] (Array)
+a frozen link                                                    => [FrozenError, :red] (Array)
+method_missing on a link                                         => [[:mm, :color], [:mm, :color]] (Array)
+hot again after the redefinitions                                => [:black, :red, 4] (Array)
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 5, System.String.Format("methods specialized: {0} (expected at least 5)", specializedHere));
+        }
+        /// <summary>
+        /// Self calls of a method with no typed body to bind, made through their site at the end of a statement of a body that
+        /// resumes (IR_JIT_SELF_SITES), with what CD's RedBlackTree#put needs around them (IR_JIT_CHAIN_OBJECTS): identity on
+        /// a chain of readers and on a local nothing samples, and its attribute reads after the first effect. The callee
+        /// recurses into the caller, raises, throws, writes what the caller reads next and returns a value the caller drops
+        /// (Util/jit-self-site-matrix.rb has the rows that redefine methods, which warn under -w).
+        /// </summary>
+        public void JitCore_SelfSites1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+def t(label)
+  print label.ljust(64), ' => '
+  begin
+    v = yield
+    puts ""#{v.inspect} (#{v.class})""
+  rescue Exception => e
+    puts ""#{e.class}: #{e.message.sub(/ for an instance of .*| for #<.*/, '')}""
+  end
+end
+
+N = 2000
+
+class SNode
+  attr_accessor :parent, :left, :right, :color, :num
+  def initialize(num, color = :red); @num = num; @color = color; @parent = nil; @left = nil; @right = nil; end
+  def inspect = ""S#{@num}""
+end
+
+class Ins
+  attr_reader :node, :fresh
+  def initialize(node, fresh); @node = node; @fresh = fresh; end
+end
+
+# What STree#odd does when it logs, chosen by $mode, which (unlike a redefinition of odd) moves no method version:
+# the compiled put that called odd is still the one running when odd returns.
+$mode = nil
+module Hook
+  def self.run(tree, k)
+    case $mode
+    when :raise then raise ArgumentError, ""from odd""
+    when :throw then throw :out, [:thrown, k]
+    when :count then tree.instance_variable_set(:@count, 1000)
+    when :root then tree.instance_variable_set(:@root, SNode.new(:other, :red))
+    end
+  end
+end
+
+# the tree's log: what odd appends to it runs the hook, which keeps odd itself a method the screen takes
+class Log < Array
+  def initialize(tree); super(); @tree = tree; end
+  def <<(x)
+    Hook.run(@tree, x[1]) if x.is_a?(Array) && x[0] == :odd
+    super
+  end
+end
+
+class STree
+  attr_reader :root, :log
+  def initialize; @root = nil; @log = Log.new(self); @count = 0; end
+
+  def note(x) = (@log << x)
+  def note2(a, b) = (@log << [a, b])
+  def bump = (@count += 1)
+  def count = @count
+
+  # cold: called on a rare branch, so it has no typed body when the callers compile and is called through its site;
+  # it calls put again for a num below -5 (recursion through the site)
+  def odd(k)
+    @log << [:odd, k]
+    put(-k) if k < -5
+    :odd
+  end
+  def odd2(k) = [:odd2, k]
+
+  def insert(k)
+    y = nil
+    x = @root
+    while x
+      y = x
+      x = k < x.num ? x.left : x.right
+    end
+    z = SNode.new(k)
+    z.parent = y
+    if y.nil?
+      @root = z
+    elsif k < y.num
+      y.left = z
+    else
+      y.right = z
+    end
+    Ins.new(z, true)
+  end
+
+  # the shape of CD's put: a self call that binds, reads through chains, identity on them, a self call through its site
+  def put(k)
+    ins = insert(k)
+    return nil unless ins.fresh
+    x = ins.node
+    while !x.equal?(@root) && x.parent.color == :red
+      if x.parent.equal?(x.parent.parent && x.parent.parent.left)
+        note(x.num)
+        x.parent.color = :black
+        x = x.parent
+      else
+        note2(x.num, x.parent.num)
+        x.parent.color = :black
+        x = x.parent
+      end
+    end
+    @root.color = :black
+    odd(k) if k < 0
+    bump
+    x.num
+  end
+
+  # the call through the site is the body's value
+  def last(k) = (k < 0 ? odd2(k) : k)
+
+  def down(n)
+    return 0 if n == 0
+    r = again(n - 1)
+    r + 1
+  end
+  def again(n) = down(n)
+end
+
+# the methods hot again, under what the classes are now: a redefinition sends the compiled bodies back to profiling
+def heat
+  s = STree.new
+  N.times { |k| s.put((k % 300 == 7) ? -(k % 5) - 1 : (k * 7919) % 1000); s.last(k) }
+  s.down(3)
+  nil
+end
+
+# a row for each $mode: put hot, then put(-1) runs odd in that mode
+def mode_row(mode)
+  heat
+  s = STree.new; s.put(5); s.put(3)
+  $mode = mode
+  r = begin
+    catch(:out) { s.put(-1) }
+  rescue Exception => e
+    [e.class, e.message.sub(/ for an instance of .*| for #<.*/, '')]
+  end
+  $mode = nil
+  [r, s.count, s.root.color, s.log.last, (s.put(-4) rescue $!.class), s.count]
+end
+
+# identity and reads on chains in methods of their own, warmed on nodes and then given nil, an Integer and an object
+# whose `left' is a private reader (defined here, before the warm-up: a private method is left out of the accessor
+# agreement, and the read's class check meets it)
+class PrivLeft
+  attr_accessor :num
+  def initialize = (@num = 50; @left = :hidden)
+  private attr_reader :left
+end
+class Probe
+  def same_up(a, b) = a.parent.equal?(b)
+  def grand_same(a) = a.parent.equal?(a.parent.parent.left)
+  def lefty(n) = n.parent.parent.left
+end
+PROBE = Probe.new
+def probe_family
+  a = SNode.new(1); a.parent = SNode.new(2); a.parent.parent = SNode.new(3); a.parent.parent.left = a.parent
+  a
+end
+# the probes hot again: the rows between the warm-up and theirs move the method version, which sends a compiled Probe
+# method back to profiling (it would meet its row generic)
+def warm_probes = N.times { a = probe_family; PROBE.same_up(a, a.parent); PROBE.grand_same(a); PROBE.lefty(a) }
+warm_probes
+
+tree = STree.new
+N.times { |k| num = (k % 300 == 7) ? -(k % 5) - 1 : (k * 7919) % 1000; tree.put(num); tree.last(num) }
+tree.down(3)
+
+t('the tree after the hot loop') { [tree.root, tree.count, tree.log.size, tree.root.color] }
+t('put, a fresh num and an old one') { s = STree.new; [s.put(5), s.put(3), s.put(3), s.put(8), s.put(-1), s.put(-2), s.log, s.count] }
+t('recursion through the site: put, odd, put') { s = STree.new; s.put(5); [s.put(-7), s.put(-9), s.log, s.count] }
+t('the value of a call through its site is the body\'s') { s = STree.new; [s.last(-3), s.last(4), s.log] }
+t('recursion through a site, five deep') { STree.new.down(5) }
+
+t('the callee raises') { mode_row(:raise) }
+t('the callee throws past the caller') { mode_row(:throw) }
+t('the callee writes an ivar the caller reads after it') { mode_row(:count) }
+t('the callee replaces the root the caller compared with') { mode_row(:root) }
+
+t('identity on a chain: nil, an Integer, a node') {
+  warm_probes
+  a = probe_family
+  b = SNode.new(4); b.parent = 7
+  c = SNode.new(6)
+  d = probe_family; d.parent.parent.left = SNode.new(9)
+  [PROBE.grand_same(a), PROBE.same_up(b, 7), PROBE.same_up(c, nil), PROBE.same_up(a, a), PROBE.grand_same(d),
+   (PROBE.grand_same(c) rescue $!.class)]
+}
+t('a private reader of the name on another class') {
+  warm_probes
+  n = SNode.new(10); n.parent = SNode.new(20); n.parent.parent = PrivLeft.new
+  [(PROBE.lefty(n) rescue $!.class), PROBE.lefty(probe_family), PROBE.same_up(n, n.parent)]
+}
+t('hot again after everything') {
+  s = STree.new
+  N.times { |k| s.put((k % 250 == 3) ? -(k % 7) - 1 : (k * 31) % 500) }
+  [s.count, s.log.size, s.root.num, STree.new.down(10)]
+}
+", @"
+the tree after the hot loop                                      => [S0, 2000, 1012, :black] (Array)
+put, a fresh num and an old one                                  => [5, 3, 3, 8, -1, -1, [3, [:odd, -1], -2, [:odd, -2]], 6] (Array)
+recursion through the site: put, odd, put                        => [-7, -7, [[:odd, -7], -9, [:odd, -9], [9, 7]], 5] (Array)
+the value of a call through its site is the body's               => [[:odd2, -3], 4, []] (Array)
+recursion through a site, five deep                              => 5 (Integer)
+the callee raises                                                => [[ArgumentError, ""from odd""], 2, :black, -1, -1, 3] (Array)
+the callee throws past the caller                                => [[:thrown, -1], 2, :black, -1, -1, 3] (Array)
+the callee writes an ivar the caller reads after it              => [3, 1001, :black, [:odd, -1], -1, 1002] (Array)
+the callee replaces the root the caller compared with            => [3, 3, :red, [:odd, -1], ArgumentError, 3] (Array)
+identity on a chain: nil, an Integer, a node                     => [true, true, true, false, false, NoMethodError] (Array)
+a private reader of the name on another class                    => [NoMethodError, S2, true] (Array)
+hot again after everything                                       => [2002, 1508, 0, 10] (Array)
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 30, System.String.Format("methods specialized: {0} (expected at least 30)", specializedHere));
+        }
+        /// <summary>
+        /// Calls of methods that are no leaf, on self, a local or an instance variable, taken by the screen where the typed body
+        /// may make a call that runs Ruby code (IR_JIT_NONLEAF_CALLS: the shape of CD's CollisionDetector#recurse, `return if
+        /// seen.put(v, true)' and `visit(v)'), and made through their sites where the callee has no typed body: a callee that
+        /// raises, looks at its caller, removes what the caller calls next; receivers of other classes, without the method,
+        /// with it private, nil (Util/jit-nonleaf-matrix.rb has the row that redefines a method, which warns under -w).
+        /// </summary>
+        public void JitCore_NonLeafCalls1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+def t(label)
+  print label.ljust(64), ' => '
+  begin
+    v = yield
+    puts ""#{v.inspect} (#{v.class})""
+  rescue Exception => e
+    puts ""#{e.class}: #{e.message.sub(/ for an instance of .*| for #<.*/, '')}""
+  end
+end
+
+N = 2000
+$mode = nil
+
+# a set with a `put' that is no leaf (it calls another method, which calls a third)
+class Seen
+  def initialize; @h = {}; @calls = 0; end
+  attr_reader :calls
+  def put(k, v)
+    @calls += 1
+    note(k)
+    old = @h[k]
+    @h[k] = v
+    old
+  end
+  def note(k) = check(k)
+  def check(k)
+    case $mode
+    when :raise then raise ArgumentError, ""from check #{k}""
+    when :caller then $where = caller(0, 4).map { |l| l[/'.*'/] }
+    when :remove then Walker.class_eval { remove_method :mark }
+    end
+    k
+  end
+end
+
+class Walker
+  attr_reader :log
+  def initialize; @log = []; @marks = 0; @seen = Seen.new; end
+  def marks = @marks
+  def mark(v)
+    @marks += 1
+    @log << v if v % 97 == 0
+    nil
+  end
+  def visit(v)
+    mark(v)
+    tally(v)
+    nil
+  end
+  def tally(v) = (@log << [:tally, v] if v % 501 == 0)
+
+  # the shape of CD's recurse: a non-leaf call on a local in `return if', non-leaf calls on self, recursion
+  def walk(seen, v, depth)
+    return if depth > 3
+    return if seen.put(v, true)
+    visit(v)
+    walk(seen, v + 1, depth + 1)
+    walk(seen, v * 2, depth + 1)
+  end
+
+  # a non-leaf call as an argument of a call that ends a statement, and as the body's value
+  def wrap(seen, v)
+    @log << describe(seen.put(v, :w))
+    visit(v)
+  end
+  def describe(x) = (x.nil? ? :fresh : [:old, x])
+
+  # on an instance variable
+  def via_ivar(v)
+    return :dup if @seen.put(v, 1)
+    visit(v)
+    :ok
+  end
+end
+
+# a walker whose `visit' is private from the start: the warmed walk calls it on self through its site
+class PrivWalker
+  attr_reader :marks
+  def initialize = (@marks = 0)
+  def walk(seen, v, depth)
+    return if depth > 3
+    return if seen.put(v, true)
+    visit(v)
+    walk(seen, v + 1, depth + 1)
+  end
+  def mark(v) = (@marks += 1 if v)
+  private def visit(v) = (mark(v); nil)
+end
+$pw = PrivWalker.new
+N.times { |k| $pw.walk(Seen.new, k % 60, 0) }
+
+$w = Walker.new
+s0 = Seen.new
+N.times { |k| $w.walk(s0, k % 400, 0); $w.wrap(Seen.new, k); $w.via_ivar(k % 700) }
+
+def fresh_hot
+  w = Walker.new
+  N.times { |k| w.walk(Seen.new, k % 50, 0); w.wrap(Seen.new, k); w.via_ivar(k % 30) }
+  w
+end
+
+t('after the hot loop') { [$w.marks, $w.log.size, s0.calls, $w.log.last] }
+t('walk on a fresh set') { w = Walker.new; s = Seen.new; w.walk(s, 3, 0); [w.marks, s.calls, w.log] }
+t('wrap: the value, the argument') { w = Walker.new; s = Seen.new; [w.wrap(s, 5), w.wrap(s, 5), w.log] }
+t('via an ivar') { w = Walker.new; [w.via_ivar(1), w.via_ivar(1), w.via_ivar(2), w.marks] }
+
+t('a callee raises inside the walk') {
+  w = fresh_hot; s = Seen.new
+  $mode = :raise
+  r = (w.walk(s, 7, 0) rescue $!.message)
+  $mode = nil
+  [r, w.marks, s.calls]
+}
+t('a callee looks at its caller') {
+  w = fresh_hot; s = Seen.new
+  $mode = :caller
+  w.walk(s, 9, 3)
+  $mode = nil
+  $where
+}
+t('a callee removes the method the caller calls next') {
+  w = fresh_hot; s = Seen.new
+  $mode = :remove
+  r = [(w.walk(s, 13, 2) rescue $!.class), w.marks]
+  $mode = nil
+  Walker.class_eval { def mark(v) = (@marks += 1; @log << v if v % 97 == 0; nil) }
+  r << w.walk(Seen.new, 1, 3) << w.marks
+}
+t('the receiver of another class') {
+  w = fresh_hot
+  h = Class.new { def put(k, v) = (k == 4 ? :seen : nil) }.new
+  [w.walk(h, 4, 0), w.walk(h, 5, 2), w.marks, w.wrap(h, 4), w.log.last]
+}
+t('the receiver without the method: method_missing, NoMethodError') {
+  w = fresh_hot
+  mm = Class.new { def method_missing(n, *a) = (n == :put ? nil : super); def respond_to_missing?(*) = true }.new
+  [w.walk(mm, 6, 3), (w.walk(Object.new, 6, 3) rescue $!.class), w.marks]
+}
+t('the receiver\'s method private') {
+  w = fresh_hot
+  pr = Class.new { private def put(_k, _v) = nil }.new
+  [(w.walk(pr, 6, 3) rescue $!.class), w.marks]
+}
+t('the receiver nil') { w = fresh_hot; [(w.walk(nil, 6, 3) rescue $!.class), (w.wrap(nil, 2) rescue $!.class)] }
+t('the callee on self made private') {
+  w = fresh_hot
+  Walker.class_eval { private :visit }
+  r = [w.walk(Seen.new, 2, 3), w.marks]
+  Walker.class_eval { public :visit }
+  r
+}
+# the method changes above moved the version PrivWalker#walk's specialization was made at: warm it again, on
+# receivers of its own so that $pw.marks stays as it was
+N.times { |k| PrivWalker.new.walk(Seen.new, k % 60, 0) }
+t('a callee on self private from the start') { pw = $pw; [pw.walk(Seen.new, 2, 0), pw.marks, (pw.visit(1) rescue $!.class)] }
+t('hot again') { w = fresh_hot; [w.marks, w.log.size, w.via_ivar(1)] }
+", @"
+after the hot loop                                               => [3548, 2046, 2898, :fresh] (Array)
+walk on a fresh set                                              => [8, 9, []] (Array)
+wrap: the value, the argument                                    => [nil, nil, [:fresh, [:old, :w]]] (Array)
+via an ivar                                                      => [:ok, :dup, :ok, 2] (Array)
+a callee raises inside the walk                                  => [""from check 7"", 28830, 1] (Array)
+a callee looks at its caller                                     => [""'Seen#check'"", ""'Seen#note'"", ""'Seen#put'"", ""'Walker#walk'""] (Array)
+a callee removes the method the caller calls next                => [NoMethodError, 28830, nil, 28831] (Array)
+the receiver of another class                                    => [nil, nil, 28833, nil, [:old, :seen]] (Array)
+the receiver without the method: method_missing, NoMethodError   => [nil, NoMethodError, 28831] (Array)
+the receiver's method private                                    => [NoMethodError, 28830] (Array)
+the receiver nil                                                 => [NoMethodError, NoMethodError] (Array)
+the callee on self made private                                  => [nil, 28831] (Array)
+a callee on self private from the start                          => [nil, 8004, NoMethodError] (Array)
+hot again                                                        => [28830, 2267, :dup] (Array)
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 25, System.String.Format("methods specialized: {0} (expected at least 25)", specializedHere));
         }
     }
 }

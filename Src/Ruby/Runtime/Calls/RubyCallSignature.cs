@@ -92,13 +92,18 @@ namespace IronRuby.Runtime.Calls {
         // argument, the same object with its mark, and a C method passing its arguments on (Class#new to #initialize, a
         // Method's proc, Kernel#send) passes them as they came. So a site a library method makes never converts.
         HasRuby2KeywordsSplat = 8192,
+
+        // CallAction only: a call of Method#call (#[], #===) that a library method makes for a Method in place of MRI's own C
+        // call of the method - UnboundMethod#bind_call's, a Method's Proc's - which shows no Method#call frame. Any other call of
+        // Method#call, Kernel#public_send's and send's included, has the frame (MethodCallFrames).
+        HidesMethodCallFrame = 16384,
     }
         
     /// <summary>
     /// RubyScope/RubyContext, (self), (argument){ArgumentCount}, (splatted-argument)?, (block)?
     /// </summary>
     public struct RubyCallSignature : IEquatable<RubyCallSignature> {
-        private const int FlagsCount = 14;
+        private const int FlagsCount = 15;
 
         private const int ResolveOnlyArgumentCount = (int)(UInt32.MaxValue >> FlagsCount);
         private const int MaxArgumentCount = ResolveOnlyArgumentCount - 1;
@@ -121,6 +126,7 @@ namespace IronRuby.Runtime.Calls {
         public bool HasFreshSplat { get { return (_countAndFlags & (uint)RubyCallFlags.HasFreshSplat) != 0; } }
         public bool HasMatchSink { get { return (_countAndFlags & (uint)RubyCallFlags.HasMatchSink) != 0; } }
         public bool HasRuby2KeywordsSplat { get { return (_countAndFlags & (uint)RubyCallFlags.HasRuby2KeywordsSplat) != 0; } }
+        public bool HidesMethodCallFrame { get { return (_countAndFlags & (uint)RubyCallFlags.HidesMethodCallFrame) != 0; } }
 
         // defined? ignores arguments hence we can use one argument number (max) to represent resolve only sites:
         public bool ResolveOnly { get { return ArgumentCount == ResolveOnlyArgumentCount; } }

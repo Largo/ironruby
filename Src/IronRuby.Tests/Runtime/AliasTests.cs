@@ -379,5 +379,34 @@ NameError
 true
 ");
         }
+
+        /// <summary>
+        /// An alias of a super-forwarder (`public :foo' in a subclass, `private :mm' over an included module) aliases the method the
+        /// forwarder reaches, with the forwarder's visibility, as rb_alias follows a ZSUPER entry: the alias keeps that body when the
+        /// method is removed or redefined later, and a lookup of the alias that the class's cache carried across the removal of foo
+        /// (another name) agrees with the call.
+        /// </summary>
+        public void Alias_ForwarderTarget1() {
+            TestOutput(@"
+class A; private def foo = :a_foo; end
+class B < A; public :foo; alias bar foo; end
+class C < A; protected :foo; alias_method :qux, :foo; end
+module M; def mm = :m; end
+class F; include M; private :mm; alias mm2 mm; end
+b = B.new
+p [b.respond_to?(:bar), b.bar, B.instance_method(:bar).owner, B.instance_method(:bar).original_name]
+p [C.protected_method_defined?(:qux), B.instance_method(:bar) == A.instance_method(:foo)]
+class A; remove_method :foo; end
+module M; remove_method :mm; end
+p [b.respond_to?(:bar), B.method_defined?(:bar), b.bar, C.new.send(:qux), F.new.send(:mm2), (b.foo rescue $!.class)]
+class A; def foo = :a_foo2; end
+p [b.bar, b.foo]
+", @"
+[true, :a_foo, B, :foo]
+[true, true]
+[true, true, :a_foo, :a_foo, :m, NoMethodError]
+[:a_foo, :a_foo2]
+");
+        }
     }
 }

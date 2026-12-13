@@ -95,8 +95,12 @@ namespace IronRuby.Builtins {
         }
 
         [RubyConstructor]
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public static SystemExit/*!*/ Factory(RubyClass/*!*/ self) {
-            return Make(self, 0, null);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            SystemExit kept = Make(self, 0, null);
+            GC.KeepAlive(self);
+            return kept;
         }
 
         /// <summary>
@@ -104,6 +108,7 @@ namespace IronRuby.Builtins {
         /// both `SystemExit.new(42)' and `SystemExit.new("bye")' say what they look like.
         /// </summary>
         [RubyConstructor]
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public static SystemExit/*!*/ Factory(RubyClass/*!*/ self, object statusOrMessage) {
             int status;
             return TryGetStatus(statusOrMessage, out status)
@@ -112,6 +117,7 @@ namespace IronRuby.Builtins {
         }
 
         [RubyConstructor]
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public static SystemExit/*!*/ Factory(RubyClass/*!*/ self, object status, object message) {
             int value;
             if (!TryGetStatus(status, out value)) {
@@ -119,7 +125,10 @@ namespace IronRuby.Builtins {
                 // one leaves it with an argument it cannot place.
                 throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (given 2, expected 0..1)"));
             }
-            return Make(self, value, message);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            SystemExit kept = Make(self, value, message);
+            GC.KeepAlive(self);
+            return kept;
         }
 
         /// <summary>
@@ -224,11 +233,16 @@ namespace IronRuby.Builtins {
         /// subclass's #new is #allocate and #initialize.
         /// </summary>
         [RubyConstructor]
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public static SyntaxError/*!*/ Create(RubyClass/*!*/ self) {
-            return Create(self, MutableString.CreateAscii("compile error"));
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            SyntaxError kept = Create(self, MutableString.CreateAscii("compile error"));
+            GC.KeepAlive(self);
+            return kept;
         }
 
         [RubyConstructor]
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public static SyntaxError/*!*/ Create(RubyClass/*!*/ self, object message) {
             var result = new SyntaxError(RubyExceptionData.GetClrMessage(self, message));
             RubyExceptionData.InitializeException(result, message);
@@ -286,6 +300,7 @@ namespace IronRuby.Builtins {
         /// :receiver. NoMethodError inherits this parsing through NoMethodErrorOps.Factory.
         /// </summary>
         [RubyConstructor]
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public static MemberAccessException/*!*/ Factory(RubyScope/*!*/ scope, RubyClass/*!*/ self, params object[]/*!*/ args) {
             object receiver;
             bool hasReceiver = TryTakeReceiverKeyword(ref args, out receiver);
@@ -368,6 +383,7 @@ namespace IronRuby.Builtins {
         /// NoMethodError.new([message [, name [, args [, priv]]]] [, receiver: obj]).
         /// </summary>
         [RubyConstructor]
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public static MissingMethodException/*!*/ Factory(RubyScope/*!*/ scope, RubyClass/*!*/ self, params object[]/*!*/ allArgs) {
             object receiver;
             bool hasReceiver = NameErrorOps.TryTakeReceiverKeyword(ref allArgs, out receiver);
@@ -441,6 +457,7 @@ namespace IronRuby.Builtins {
     public static class UncaughtThrowErrorOps {
         /// <summary>UncaughtThrowError.new(tag, value, message = nil)</summary>
         [RubyConstructor]
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public static UncaughtThrowError/*!*/ Create(RubyClass/*!*/ self, object tag, object value, params object[]/*!*/ rest) {
             if (rest.Length > 1) {
                 throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("wrong number of arguments (given {0}, expected 0..1)", rest.Length));
@@ -484,6 +501,7 @@ namespace IronRuby.Builtins {
         /// shape, exactly as in NameErrorOps.
         /// </summary>
         [RubyConstructor]
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public static FrozenError/*!*/ Factory(RubyClass/*!*/ self, params object[]/*!*/ args) {
             object receiver;
             bool hasReceiver = NameErrorOps.TryTakeReceiverKeyword(ref args, out receiver);
@@ -545,6 +563,7 @@ namespace IronRuby.Builtins {
         }
         
         [RubyConstructor]
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public static ExternalException/*!*/ Factory(RubyClass/*!*/ self, [DefaultProtocol]MutableString message) {
             ExternalException result = new ExternalException(RubyExceptions.MakeMessage(ref message, "unknown error"));
             RubyExceptionData.InitializeException(result, message);

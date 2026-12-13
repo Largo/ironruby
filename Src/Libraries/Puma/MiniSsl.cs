@@ -94,6 +94,7 @@ namespace IronRuby.StandardLibrary.Puma {
                 internal SslProtocols Protocols;
 
                 [RubyConstructor]
+                [MethodImpl(MethodImplOptions.NoInlining)]
                 public static SSLContext/*!*/ Create(CallSiteStorage<Func<CallSite, object, object>>/*!*/ keyPasswordStorage,
                     RubyClass/*!*/ self, [NotNull]object/*!*/ miniContext) {
 

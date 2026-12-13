@@ -214,6 +214,7 @@ namespace IronRuby.StandardLibrary.Date {
         }
 
         [RubyConstructor]
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public static RubyDate/*!*/ Create(ConversionStorage<double>/*!*/ toF, UnaryOpStorage/*!*/ toR,
             UnaryOpStorage/*!*/ num, UnaryOpStorage/*!*/ den, RubyClass/*!*/ self,
             [DefaultParameterValue(null)]object year,

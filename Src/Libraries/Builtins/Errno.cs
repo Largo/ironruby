@@ -86,6 +86,7 @@ namespace IronRuby.Builtins {
         [RubyClass("EINVAL", Extends = typeof(InvalidError), Inherits = typeof(ExternalException))]
         public class InvalidErrorOps {
             [RubyConstructor]
+            [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
             public static InvalidError/*!*/ Create(RubyClass/*!*/ self, [DefaultProtocol, DefaultParameterValue(null)]MutableString message) {
                 InvalidError result = new InvalidError(RubyExceptions.MakeMessage(ref message, RubyErrno.GetMessage("EINVAL")));
                 RubyExceptionData.InitializeException(result, message);
@@ -96,6 +97,7 @@ namespace IronRuby.Builtins {
         [RubyClass("ENOENT", Extends = typeof(FileNotFoundException), Inherits = typeof(ExternalException))]
         public class FileNotFoundExceptionOps {
             [RubyConstructor]
+            [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
             public static FileNotFoundException/*!*/ Create(RubyClass/*!*/ self, [DefaultProtocol, DefaultParameterValue(null)]MutableString message) {
                 FileNotFoundException result = new FileNotFoundException(RubyExceptions.MakeMessage(ref message, RubyErrno.GetMessage("ENOENT")));
                 RubyExceptionData.InitializeException(result, message);
@@ -106,6 +108,7 @@ namespace IronRuby.Builtins {
         [RubyClass("ENOTDIR", Extends = typeof(DirectoryNotFoundException), Inherits = typeof(ExternalException))]
         public class DirectoryNotFoundExceptionOps {
             [RubyConstructor]
+            [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
             public static DirectoryNotFoundException/*!*/ Create(RubyClass/*!*/ self, [DefaultProtocol, DefaultParameterValue(null)]MutableString message) {
                 DirectoryNotFoundException result = new DirectoryNotFoundException(RubyExceptions.MakeMessage(ref message, RubyErrno.GetMessage("ENOTDIR")));
                 RubyExceptionData.InitializeException(result, message);
@@ -115,6 +118,7 @@ namespace IronRuby.Builtins {
         [RubyClass("EACCES", Extends=typeof(System.UnauthorizedAccessException), Inherits=typeof(ExternalException))]
         public class UnauthorizedAccessExceptionOps {
             [RubyConstructor]
+            [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
             public static UnauthorizedAccessException/*!*/ Create(RubyClass/*!*/ self, [DefaultProtocol, DefaultParameterValue(null)]MutableString message) {
                 UnauthorizedAccessException result = new UnauthorizedAccessException(RubyExceptions.MakeMessage(ref message, RubyErrno.GetMessage("EACCES")));
                 RubyExceptionData.InitializeException(result, message);
@@ -135,6 +139,7 @@ namespace IronRuby.Builtins {
         [RubyClass("EISDIR", Extends = typeof(DirectoryIsError), Inherits = typeof(ExternalException))]
         public class DirectoryIsErrorOps {
             [RubyConstructor]
+            [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
             public static DirectoryIsError/*!*/ Create(RubyClass/*!*/ self, [DefaultProtocol, DefaultParameterValue(null)]MutableString message) {
                 var result = new DirectoryIsError(RubyExceptions.MakeMessage(ref message, RubyErrno.GetMessage("EISDIR")));
                 RubyExceptionData.InitializeException(result, message);
@@ -145,6 +150,7 @@ namespace IronRuby.Builtins {
         [RubyClass("EEXIST", Extends=typeof(ExistError), Inherits=typeof(ExternalException))]
         public class ExistErrorOps {
             [RubyConstructor]
+            [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
             public static ExistError/*!*/ Create(RubyClass/*!*/ self, [DefaultProtocol, DefaultParameterValue(null)]MutableString message) {
                 var result = new ExistError(RubyExceptions.MakeMessage(ref message, RubyErrno.GetMessage("EEXIST")));
                 RubyExceptionData.InitializeException(result, message);
@@ -155,6 +161,7 @@ namespace IronRuby.Builtins {
         [RubyClass("ENXIO", Extends = typeof(NoSuchDeviceOrAddressError), Inherits = typeof(ExternalException))]
         public class NoSuchDeviceOrAddressErrorOps {
             [RubyConstructor]
+            [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
             public static NoSuchDeviceOrAddressError/*!*/ Create(RubyClass/*!*/ self, [DefaultProtocol, DefaultParameterValue(null)]MutableString message) {
                 var result = new NoSuchDeviceOrAddressError(RubyExceptions.MakeMessage(ref message, RubyErrno.GetMessage("ENXIO")));
                 RubyExceptionData.InitializeException(result, message);
@@ -165,6 +172,7 @@ namespace IronRuby.Builtins {
         [RubyClass("EIO", Extends = typeof(InputOutputError), Inherits = typeof(ExternalException))]
         public class InputOutputErrorOps {
             [RubyConstructor]
+            [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
             public static InputOutputError/*!*/ Create(RubyClass/*!*/ self, [DefaultProtocol, DefaultParameterValue(null)]MutableString message) {
                 var result = new InputOutputError(RubyExceptions.MakeMessage(ref message, RubyErrno.GetMessage("EIO")));
                 RubyExceptionData.InitializeException(result, message);
@@ -175,6 +183,7 @@ namespace IronRuby.Builtins {
         [RubyClass("EBADF", Extends = typeof(BadFileDescriptorError), Inherits = typeof(ExternalException))]
         public class BadFileDescriptorErrorOps {
             [RubyConstructor]
+            [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
             public static BadFileDescriptorError/*!*/ Create(RubyClass/*!*/ self, [DefaultProtocol, DefaultParameterValue(null)]MutableString message) {
                 var result = new BadFileDescriptorError(RubyExceptions.MakeMessage(ref message, RubyErrno.GetMessage("EBADF")));
                 RubyExceptionData.InitializeException(result, message);
@@ -185,6 +194,7 @@ namespace IronRuby.Builtins {
         [RubyClass("ENOEXEC", Extends = typeof(ExecFormatError), Inherits = typeof(ExternalException))]
         public class ExecFormatErrorOps {
             [RubyConstructor]
+            [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
             public static ExecFormatError/*!*/ Create(RubyClass/*!*/ self, [DefaultProtocol, DefaultParameterValue(null)]MutableString message) {
                 var result = new ExecFormatError(RubyExceptions.MakeMessage(ref message, RubyErrno.GetMessage("ENOEXEC")));
                 RubyExceptionData.InitializeException(result, message);

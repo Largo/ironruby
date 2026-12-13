@@ -181,8 +181,8 @@ namespace IronRuby.Runtime.Calls {
         }
 
         /// <summary>
-        /// An ArgumentError for the wrong number of arguments, which MRI raises in the frame of the
-        /// method that was called (see <see cref="AddCalleeFrame"/>).
+        /// An ArgumentError for the wrong number of arguments, or an error for arguments none of a library method's overloads
+        /// takes, which MRI raises in the frame of the method that was called (see <see cref="AddCalleeFrame"/>).
         /// </summary>
         public void SetArityError(Expression/*!*/ expression) {
             SetError(expression);
@@ -200,6 +200,79 @@ namespace IronRuby.Runtime.Calls {
         /// caller and the callee. Here the arity is checked by the call site, so the frame is put
         /// on the error.
         /// </summary>
+        /// <summary>
+        /// The frame label of a library method (or a CLR one) that raises an error before its body runs, or null for another
+        /// kind of method.
+        /// </summary>
+        internal static string GetLibraryFrameLabel(RubyMemberInfo/*!*/ method, string/*!*/ name) {
+            if (method is RubyMethodGroupBase || method is RubyLibraryMethodInfo) {
+                if (method is RubyMethodGroupBase group && IsHidden(group)) {
+                    // a method that leaves no frame (Kernel#send, which MRI calls in its caller's) raises in its caller's
+                    return null;
+                }
+                // the method's own name, as MRI's C method frame has it, not an alias's: 'String#length' for `alias len length'
+                string original = method.OriginalName ?? name;
+                if (RubyModule.IsHelperName(original) || RubyModule.IsHelperName(name)) {
+                    // an alias the Ruby half of the library calls (File#__ir_initialize__, from the prelude's File#initialize):
+                    // that method's own frame stands for it, as MRI's C function is
+                    return null;
+                }
+                return IronRuby.Compiler.Ast.MethodDefinition.QualifyFrameLabel(original, method.DeclaringModule);
+            }
+            return null;
+        }
+
+        private static bool IsHidden(RubyMethodGroupBase/*!*/ group) {
+            foreach (var overload in group.MethodBases) {
+                var info = overload.ReflectionInfo;
+                if (info == null || !info.IsDefined(typeof(RubyStackTraceHiddenAttribute), false)) {
+                    return false;
+                }
+            }
+            return group.MethodBases.Length > 0;
+        }
+
+        /// <summary>
+        /// The method the rule calls and the name it is called by, while its call is built: the conversions of its arguments
+        /// raise their errors in its frame (RubyOverloadResolver.Convert).
+        /// </summary>
+        internal RubyMemberInfo Callee { get; set; }
+        internal string CalleeName { get; set; }
+
+        // the frame label of what the rule calls when it is no method (a constructor), or null
+        private string _calleeLabel;
+
+        internal string GetCalleeFrameLabel() {
+            return _calleeLabel ?? (Callee != null ? GetLibraryFrameLabel(Callee, CalleeName) : null);
+        }
+
+        /// <summary>
+        /// The rule calls a CLR constructor or factory for Class#new, which MRI's frame names `Exception#initialize': its
+        /// arity errors and argument conversion errors are raised in that frame (see <see cref="AddCalleeFrame(string)"/>).
+        /// </summary>
+        internal void SetCalleeLabel(string/*!*/ label) {
+            Callee = null;
+            CalleeName = null;
+            _calleeLabel = label;
+        }
+
+        /// <summary>
+        /// The frame of a wrong number of arguments of what <see cref="SetCalleeLabel"/> named.
+        /// </summary>
+        internal void AddCalleeFrame(string/*!*/ label) {
+            if (!_error || !_arityError) {
+                return;
+            }
+            _arityError = false;
+            SetCalleeFrame(null, 0, label);
+        }
+
+        private void SetCalleeFrame(string file, int line, string/*!*/ label) {
+            _result = Methods.SetCalleeFrame.OpCall(
+                AstUtils.Convert(_result, typeof(Exception)), AstUtils.Constant(file, typeof(string)), AstUtils.Constant(line), AstUtils.Constant(label)
+            );
+        }
+
         internal void AddCalleeFrame(RubyMemberInfo/*!*/ method, string/*!*/ name) {
             if (!_error || !_arityError) {
                 return;
@@ -215,21 +288,10 @@ namespace IronRuby.Runtime.Calls {
                     file = rubyMethod.Document.FileName;
                     line = rubyMethod.SourceSpan.Start.Line;
                 }
-            } else if (method is RubyMethodGroupBase || method is RubyLibraryMethodInfo) {
-                // the method's own name, as MRI's C method frame has it, not an alias's: 'String#length' for `alias len length'
-                string original = method.OriginalName ?? name;
-                if (RubyModule.IsHelperName(original) || RubyModule.IsHelperName(name)) {
-                    // an alias the Ruby half of the library calls (File#__ir_initialize__, from the prelude's File#initialize):
-                    // that method's own frame stands for it, as MRI's C function is
-                    return;
-                }
-                label = IronRuby.Compiler.Ast.MethodDefinition.QualifyFrameLabel(original, method.DeclaringModule);
-            } else {
+            } else if ((label = GetLibraryFrameLabel(method, name)) == null) {
                 return;
             }
-            _result = Methods.SetCalleeFrame.OpCall(
-                AstUtils.Convert(_result, typeof(Exception)), AstUtils.Constant(file, typeof(string)), AstUtils.Constant(line), AstUtils.Constant(label)
-            );
+            SetCalleeFrame(file, line, label);
         }
 
         public void SetMetaResult(DynamicMetaObject/*!*/ metaResult, CallArguments/*!*/ args) {

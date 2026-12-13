@@ -367,46 +367,53 @@ namespace IronRuby.Builtins {
             return type == typeof(object) || typeof(RubyObject).IsAssignableFrom(type);
         }
 
-        // Deprecated in 4.0 but still working. Only an id MRI computes (nil, true, false, an Integer)
-        // or one of the objects each_object can find (with -X:ObjectSpace for anything but modules)
-        // is turned back into its object: IronRuby keeps no table from ids to the other objects.
+        // Deprecated in 4.0 but still working, as MRI's id2ref (gc.c). The id says which kind of object it
+        // names: an Integer's is 2n + 1, a Float's 4n + 2, a Symbol's ends in 0x0c, and the other objects'
+        // are multiples of 8 that the runtime looks up in the table GetObjectId fills.
         [RubyMethod("_id2ref", RubyMethodAttributes.PublicSingleton)]
         public static object IdToReference(RubyModule/*!*/ self, [DefaultProtocol]IntegerValue id) {
             var context = self.Context;
             context.ReportDeprecationWarning("ObjectSpace._id2ref is deprecated");
 
+            long value;
             if (id.IsFixnum) {
-                int value = id.Fixnum;
-                if (value == RubyUtils.NilObjectId) {
-                    return null;
-                } else if (value == RubyUtils.TrueObjectId) {
-                    return ScriptingRuntimeHelpers.True;
-                } else if (value == RubyUtils.FalseObjectId) {
-                    return ScriptingRuntimeHelpers.False;
-                }
-
-                foreach (var list in new[] { context.GetObjectSpaceModules(), context.GetObjectSpaceObjects() }) {
-                    if (list == null) {
-                        continue;
-                    }
-                    foreach (object obj in list) {
-                        // an object whose id has not been asked for yet has no instance data, and it is not created here
-                        var rubyObject = obj as IRubyObject;
-                        var data = rubyObject != null ? rubyObject.TryGetInstanceData() : null;
-                        if (data != null && data.HasObjectId && RubyUtils.GetObjectId(context, obj) == value) {
-                            return obj;
-                        }
-                    }
-                }
-
-                // The ids IronRuby hands out to objects are consecutive, so an odd one is not
-                // necessarily an Integer's (2n + 1) as in MRI: the objects were looked at first.
-                if ((value & 1) != 0) {
-                    return ScriptingRuntimeHelpers.Int32ToObject(value >> 1);
-                }
+                value = id.Fixnum;
+            } else if (id.Bignum >= Int64.MinValue && id.Bignum <= Int64.MaxValue) {
+                value = (long)id.Bignum;
+            } else {
+                throw RubyExceptionData.Unkept(RubyExceptions.CreateRangeError(String.Format("{0} is not an id value", id.Bignum)));
             }
 
-            throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError(String.Format("\"{0}\" is not an id value", id.IsFixnum ? id.Fixnum.ToString() : id.Bignum.ToString())));
+            if (value == RubyUtils.NilObjectId) {
+                return null;
+            } else if (value == RubyUtils.TrueObjectId) {
+                return ScriptingRuntimeHelpers.True;
+            } else if (value == RubyUtils.FalseObjectId) {
+                return ScriptingRuntimeHelpers.False;
+            } else if ((value & 1) != 0) {
+                return ClrInteger.Narrow(value >> 1);
+            }
+
+            double flonum;
+            if (RubyUtils.TryGetFlonumFromId(value, out flonum)) {
+                return flonum;
+            }
+
+            object obj;
+            if (context.TryGetObjectById(value, out obj)) {
+                return obj;
+            }
+
+            if ((value & 0xff) == RubyUtils.SymbolIdFlag) {
+                throw RubyExceptionData.Unkept(RubyExceptions.CreateRangeError(String.Format("0x{0:x16} is not a symbol id value", value)));
+            }
+
+            // An id that was given out to an object that has died since.
+            if (value > 0 && value % RubyInstanceData.ObjectIdIncrement == 0 && value <= RubyInstanceData.LastObjectId) {
+                throw RubyExceptionData.Unkept(RubyExceptions.CreateRangeError(String.Format("{0} is a recycled object", value)));
+            }
+
+            throw RubyExceptionData.Unkept(RubyExceptions.CreateRangeError(String.Format("{0} is not an id value", value)));
         }
 
         // GC.start's keywords (full_mark:, immediate_sweep:) have no CLR counterpart and are ignored

@@ -205,12 +205,16 @@ namespace IronRuby.StandardLibrary.Date {
         }
 
         [RubyConstructor]
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public static RubyDate/*!*/ Create(RubyClass/*!*/ self,
             [DefaultProtocol, DefaultParameterValue(-4712)]int year,
             [DefaultProtocol, DefaultParameterValue(1)]int month,
             [DefaultProtocol, DefaultParameterValue(1)]int day,
             [DefaultParameterValue(null)]object start) {
-            return CreateCivil(self, year, month, day, ToStart(start));
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            RubyDate kept = CreateCivil(self, year, month, day, ToStart(start));
+            GC.KeepAlive(self);
+            return kept;
         }
 
         // date/format.rb's _strptime for ASCII-only strings (DateStrptime.cs): a Hash, nil, or false

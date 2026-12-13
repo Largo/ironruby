@@ -761,7 +761,6 @@ namespace IronRuby.Builtins {
         /// any - deciding the value of a key both have. A frozen receiver is an error even with nothing to add.
         /// </summary>
         [RubyMethod("merge!")]
-        [RubyMethod("update")]
         public static object Update(ConversionStorage<IDictionary<object, object>>/*!*/ toHash, BlockParam block,
             IDictionary<object, object>/*!*/ self, params object[]/*!*/ others) {
 
@@ -806,6 +805,19 @@ namespace IronRuby.Builtins {
                 }
             }
             return self;
+        }
+
+        // MRI defines merge! and update with one C function, and names the frame by the name called: a method of its own
+        // for the name (see SameRubyMethodAttribute)
+        [RubyMethod("update")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        [SameRubyMethod("Update")]
+        public static object UpdateCalledUpdate(ConversionStorage<IDictionary<object, object>>/*!*/ toHash, BlockParam block,
+            IDictionary<object, object>/*!*/ self, params object[]/*!*/ others) {
+            // not a tail call, which would leave this frame out
+            object result = Update(toHash, block, self, others);
+            GC.KeepAlive(others);
+            return result;
         }
 
         [RubyMethod("rehash")]
@@ -983,8 +995,8 @@ namespace IronRuby.Builtins {
             return self;
         }
 
-        [RubyMethod("to_s")]
         [RubyMethod("inspect")]
+        [RubyMethod("to_s")]
         public static MutableString/*!*/ ToMutableString(RubyContext/*!*/ context, IDictionary<object, object>/*!*/ self) {
             return Inspect(context, self, self);
         }
@@ -1063,8 +1075,8 @@ namespace IronRuby.Builtins {
     /// </summary>
     [RubyModule(Extends = typeof(IDictionary), Restrictions = ModuleRestrictions.None)]
     public static class NonGenericIDictionaryOps {
-        [RubyMethod("to_s")]
         [RubyMethod("inspect")]
+        [RubyMethod("to_s")]
         public static MutableString/*!*/ Inspect(RubyContext/*!*/ context, IDictionary/*!*/ self) {
             return IDictionaryOps.Inspect(context, self, Entries(self));
         }

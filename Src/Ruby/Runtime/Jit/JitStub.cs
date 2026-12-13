@@ -386,6 +386,7 @@ namespace IronRuby.Runtime.Jit {
 
             // a method that passes its block parameter on and was called with a block declines now (TrySpecialize)
             if (++_calls < Threshold && !(_calledWithBlock && _ast.Parameters.Block != null)) { return; }
+            if (DeferredWhileRequiring()) { return; }
             _calls = 0;
 
             if (Interlocked.CompareExchange(ref _compiling, 1, 0) != 0) { return; }
@@ -408,6 +409,19 @@ namespace IronRuby.Runtime.Jit {
                 _argSample = null;
                 Volatile.Write(ref _compiling, 0);
             }
+        }
+
+        // Start-up policy: a method that reaches the threshold while its thread loads a file (a require, the prelude - not the main
+        // script, see Loader.IsRequiringFile) is compiled at LoadThresholdFactor times the threshold instead. What only start-up calls
+        // often - irb's set-up while `require "irb"' runs, the prelude's helpers - was compiled and then hardly called: irb's start JIT-
+        // compiled ~12 typed bodies. A hot loop in a required file is still compiled, later; outside a require nothing changes.
+        // IR_JIT_LOAD_DEFER=0 compiles at the threshold everywhere, as before.
+        internal const int LoadThresholdFactor = 4;
+        internal static readonly bool LoadDeferral = Environment.GetEnvironmentVariable("IR_JIT_LOAD_DEFER") != "0";
+
+        private bool DeferredWhileRequiring() {
+            return LoadDeferral && _calls < Threshold * LoadThresholdFactor && !(_calledWithBlock && _ast.Parameters.Block != null) &&
+                Loader.IsRequiringFile;
         }
 
         private static void ObserveType(ref Type seen, object value) {
@@ -1186,6 +1200,13 @@ namespace IronRuby.Runtime.Jit {
             return callee;
         }
 
+        // IR_JIT_SELF_SITES (JitCompiler.EmitSelfSiteCall), in a body with a frame name of its own: a body of a method made by
+        // define_method has none (JitBlockMethod), and a call through a site that looks at its caller (Kernel#caller) would
+        // see ":88:in 'jit$dm'" where the generic body's block frame says "file:88:in 'block in <class:C4>'"
+        private bool SelfSites {
+            get { return JitCompiler.SelfSites && _frameName != null; }
+        }
+
         private JitCallee FindCallee(RubyClass/*!*/ cls, RefinementActivation/*!*/ refinements, string/*!*/ name, int argc, int version,
             int constantVersion) {
             var resolved = cls.ResolveMethod(name, VisibilityContext.AllVisible, refinements);
@@ -1194,13 +1215,25 @@ namespace IronRuby.Runtime.Jit {
             if (info == null) { return null; }
             // a method the JIT took has its trampoline for a body
             var stub = info.GetDelegate().Target as JitStub;
+            // one it declined has its generic body back: called through its site (EmitSelfSiteCall)
+            if (stub == null && SelfSites) {
+                if (JitRuntime.Verbose) { Console.Error.WriteLine("[jit]   {0} -> {1}/{2}: no typed body, a site", _ast.Name, name, argc); }
+                return JitCallee.Unbound;
+            }
             if (stub == null || stub == this || stub._context != _context) { return null; }
             bool retry;
             var callee = stub.BindCallee(cls, argc, version, constantVersion, out retry);
-            if (callee == null && retry) { _calleeNotReady = true; }
+            if (callee == null && retry && (_inlineWaits < MaxInlineWaits || !SelfSites)) {
+                _calleeNotReady = true;
+            } else if (callee == null && SelfSites) {
+                // declined, or not compiled after the caller has waited for it (CD's `right_rotate', called only in one case of
+                // `put'): called through its site where a call that may run Ruby code may be (JitCompiler.EmitSelfSiteCall),
+                // rather than declining the caller
+                callee = JitCallee.Unbound;
+            }
             if (JitRuntime.Verbose) {
                 Console.Error.WriteLine("[jit]   {0} -> {1}/{2}: {3}", _ast.Name, name, argc,
-                    (callee == null) ? (retry ? "no typed body yet" : "no typed body") : "bound");
+                    (callee == null) ? (retry ? "no typed body yet" : "no typed body") : (callee == JitCallee.Unbound) ? "no typed body, a site" : "bound");
             }
             return callee;
         }

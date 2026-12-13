@@ -31,6 +31,7 @@ namespace IronRuby.Runtime {
         OutputSeparator,
         LastInputLine,
         InputFileName,
+        InplaceMode,
         CommandLineProgramPath,
         CommandLineArguments,
         LoadPath,
@@ -61,6 +62,7 @@ namespace IronRuby.Runtime {
         public static readonly GlobalVariable CommandLineArguments = new SpecialGlobalVariableInfo(GlobalVariableId.CommandLineArguments);
         public static readonly GlobalVariable LastInputLine = new SpecialGlobalVariableInfo(GlobalVariableId.LastInputLine);
         public static readonly GlobalVariable InputFileName = new SpecialGlobalVariableInfo(GlobalVariableId.InputFileName);
+        public static readonly GlobalVariable InplaceMode = new SpecialGlobalVariableInfo(GlobalVariableId.InplaceMode);
         public static readonly GlobalVariable CommandLineProgramPath = new SpecialGlobalVariableInfo(GlobalVariableId.CommandLineProgramPath);
         public static readonly GlobalVariable InputContent = new SpecialGlobalVariableInfo(GlobalVariableId.InputContent);
         public static readonly GlobalVariable LastInputLineNumber = new SpecialGlobalVariableInfo(GlobalVariableId.LastInputLineNumber);

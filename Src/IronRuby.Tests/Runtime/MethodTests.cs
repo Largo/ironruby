@@ -1125,7 +1125,7 @@ end
 
 module O
   include N                         
-  alias bar foo             # stores N#foo public super-forwarder under name 'bar' to O's m-table
+  alias bar foo             # aliases the method N#foo's public super-forwarder reaches, M#foo (rb_alias follows a ZSUPER entry)
   module_function :foo      # defines a module-function that is a copy of M#foo, not N#foo super-forwarder
 end
 
@@ -1138,10 +1138,10 @@ O.foo                       # this works, hence m-f foo is a copy of the real me
 class C 
   include O
 end
-C.new.bar                   # invokes the new M#foo method - alias didn't make a copy of original M#foo and super-forwarder forwards to 'foo'
+C.new.bar                   # the M#foo the alias was made of, not the new one: as CRuby 4.0
 ", @"
 1
-2
+1
 ");
 
         }
