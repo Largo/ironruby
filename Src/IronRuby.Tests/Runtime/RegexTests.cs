@@ -1565,6 +1565,29 @@ p ary
         }
 
         /// <summary>
+        /// A fiber that switches away inside an interpolated /.../o does not keep another fiber of its thread from reaching
+        /// the literal: that one builds it too, as MRI's vm_once_dispatch lets the running thread in again, and the last
+        /// build to finish is the regexp. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_OnceInterpolationFiber1() {
+            TestOutput(@"
+require 'ruby4'
+def once; /#{Fiber.yield}/o; end
+f1 = Fiber.new { once }
+f2 = Fiber.new { once }
+f1.resume
+f2.resume
+p f2.resume(""b"")
+p f1.resume(""a"")
+p once
+", @"
+/b/
+/a/
+/a/
+");
+        }
+
+        /// <summary>
         /// /#{x}/ starts from an empty literal fragment as /a#{x}/ starts from ""a"", and in a US-ASCII file an ASCII fragment of a
         /// regexp is BINARY (MRI's reg_fragment_setenc), so a byte escape interpolated alone fixes the regexp to BINARY there too
         /// (CRuby's TestM17N#test_regexp_ascii). Expected output is CRuby 4.0's.
