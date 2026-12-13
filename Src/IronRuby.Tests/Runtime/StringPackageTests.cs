@@ -185,6 +185,7 @@ p s.scan(Regexp.new(""b.."", Regexp::NOENCODING))
 e = s.encode(""EUC-JP"")
 p [pat =~ e, pat =~ s, pat =~ s, pat =~ e]
 p [pat =~ ""bar"", pat =~ e, pat =~ ""b\xff"".b, pat =~ e]
+s.scan(Regexp.new(""b.."", Regexp::NOENCODING)) { |m| p m }
 ", @"
 historical binary regexp match /.../n against UTF-8 string
 3
@@ -201,7 +202,10 @@ historical binary regexp match /.../n against EUC-JP string
 historical binary regexp match /.../n against EUC-JP string
 historical binary regexp match /.../n against EUC-JP string
 [0, 3, nil, 3]
-", 0, 8);
+historical binary regexp match /.../n against UTF-8 string
+""bar""
+""baz""
+", 0, 9);
         }
 
         public void String_CapacityPointer1() {

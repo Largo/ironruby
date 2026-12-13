@@ -5877,6 +5877,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("scan")]
         public static object/*!*/ Scan(RubyScope/*!*/ scope, [NotNull]BlockParam/*!*/ block, MutableString/*!*/ self, [DefaultProtocol, NotNull]RubyRegex regex) {
             RequireValidEncoding(self);
+            regex.WarnHistoricalBinaryMatch(scope.RubyContext, self);
             var matchScope = scope.GetInnerMostClosureScope();
 
             IList<MatchData> matches = regex.Matches(self);
