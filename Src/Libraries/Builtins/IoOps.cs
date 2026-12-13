@@ -3443,6 +3443,14 @@ namespace IronRuby.Builtins {
                 }
             }
             if (designation != null) {
+                // A stream with nothing to read yet (a pipe whose writer waits for an answer) is not waited on for the
+                // byte after a complete character: the designation goes back in front of whatever comes, an escape
+                // sequence included, which only replaces it. Looking at that byte is for a stream that has it, where
+                // an escape sequence or the end of the stream after the character leaves no designation behind.
+                if (!IsReady(self, Readiness.Read)) {
+                    PushBack(self, designation, 0, designation.Length);
+                    return MutableString.CreateBinary(unit.ToArray(), encoding);
+                }
                 int next = self.ReadByteNormalizeEoln();
                 if (next != -1) {
                     self.PushBack((byte)next);

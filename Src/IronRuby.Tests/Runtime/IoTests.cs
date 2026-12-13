@@ -2202,6 +2202,29 @@ end
         }
 
         /// <summary>
+        /// A converting #getc of ISO-2022-JP answers a character of a two-byte set as soon as it has it, without waiting
+        /// for the byte after it: on a pipe whose writer waits for that answer it would never come. Expected output is
+        /// CRuby 4.0's.
+        /// </summary>
+        public void IO_GetcIso2022JPPipe1() {
+            TestOutput(@"
+require 'ruby4'
+r, w = IO.pipe
+r.set_encoding(""ISO-2022-JP:UTF-8"")
+w.write(""\e$B\x23\x30"".b)
+w.flush
+t = Thread.new { r.getc }
+p t.join(5)&.value&.ord
+w.write(""\x23\x31\e(Bz"")
+w.close
+p [r.getc, r.getc, r.getc].map { |c| c&.ord }
+", @"
+65296
+[65297, 122, nil]
+");
+        }
+
+        /// <summary>
         /// Signal.list's names are the interned frozen strings, the same objects on every call
         /// (CRuby's TestSignal#test_signal_list_dedupe_keys).
         /// </summary>
