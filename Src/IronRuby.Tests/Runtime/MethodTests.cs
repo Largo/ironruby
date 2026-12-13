@@ -622,6 +622,7 @@ obj.f");
                     // 0: the library method; 1: being redefined; 2: redefined; 3: being restored; 4: restored
                     int phase = 0;
                     string failure = null;
+                    Exception thrown = null;   // the first exception a call threw, kept apart from the wrong answers
                     var threads = new System.Threading.Thread[6];
                     var start = new System.Threading.Barrier(threads.Length + 1);
                     for (int t = 0; t < threads.Length; t++) {
@@ -641,7 +642,7 @@ obj.f");
                                     }
                                 }
                             } catch (Exception e) {
-                                failure = e.ToString();
+                                System.Threading.Interlocked.CompareExchange(ref thrown, e, null);
                             }
                         });
                         threads[t].Start();
@@ -658,6 +659,7 @@ obj.f");
                     foreach (var thread in threads) {
                         thread.Join();
                     }
+                    Assert(thrown == null, thrown?.ToString());
                     Assert(failure == null, failure);
 
                     // the compile lands (if it started) and the calls go to a rule: a dispatcher has a budget of 3 here
