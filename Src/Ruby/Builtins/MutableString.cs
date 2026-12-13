@@ -1793,6 +1793,39 @@ namespace IronRuby.Builtins {
             return true;
         }
 
+        /// <summary>
+        /// Whether the string ends with the ASCII-only <paramref name="suffix"/>, compared where both
+        /// strings are (see StartsWithAscii). The encoding is one in which an ASCII byte is always a
+        /// character of its own - UTF-8 or a single byte encoding - so the suffix starts on a
+        /// character boundary wherever it is found; the caller sees to that.
+        /// </summary>
+        public bool EndsWithAscii(MutableString/*!*/ suffix) {
+            Debug.Assert(_encoding.IsAsciiIdentity);
+            ReadOnlySpan<char> chars, suffixChars;
+            ReadOnlySpan<byte> bytes, suffixBytes;
+            bool selfIsChars = GetRawData(_content, out chars, out bytes);
+            bool suffixIsChars = GetRawData(suffix._content, out suffixChars, out suffixBytes);
+            int count = suffixIsChars ? suffixChars.Length : suffixBytes.Length;
+            int offset = (selfIsChars ? chars.Length : bytes.Length) - count;
+            if (offset < 0) {
+                return false;
+            }
+            if (selfIsChars && suffixIsChars) {
+                return chars.EndsWith(suffixChars);
+            }
+            if (!selfIsChars && !suffixIsChars) {
+                return bytes.EndsWith(suffixBytes);
+            }
+            for (int i = 0; i < count; i++) {
+                int a = selfIsChars ? chars[offset + i] : bytes[offset + i];
+                int b = suffixIsChars ? suffixChars[i] : suffixBytes[i];
+                if (a != b) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         private static bool GetRawData(Content/*!*/ content, out ReadOnlySpan<char> chars, out ReadOnlySpan<byte> bytes) {
             if (content is BinaryContent binary) {
                 chars = default(ReadOnlySpan<char>);

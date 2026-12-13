@@ -30,6 +30,7 @@ namespace IronRuby.Builtins {
     [RubyClass("Struct", Extends = typeof(RubyStruct), Inherits = typeof(object)), Includes(typeof(Enumerable))]
     public static partial class RubyStructOps {
         [RubyConstructor]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static void AllocatorUndefined(RubyClass/*!*/ self, params object[] args) {
             throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateAllocatorUndefinedError(self));
         }
@@ -297,6 +298,7 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("to_a")]
         [RubyMethod("values")]
+        [RubyMethod("deconstruct")]
         public static RubyArray/*!*/ Values(RubyStruct/*!*/ self) {
             return new RubyArray(self.Values);
         }
@@ -332,8 +334,8 @@ namespace IronRuby.Builtins {
             return true;
         }
 
-        [RubyMethod("to_s")]
         [RubyMethod("inspect")]
+        [RubyMethod("to_s")]
         public static MutableString/*!*/ Inspect(RubyStruct/*!*/ self) {
             RubyContext context = self.ImmediateClass.Context;
 

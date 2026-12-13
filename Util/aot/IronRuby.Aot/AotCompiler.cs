@@ -1211,6 +1211,11 @@ namespace IronRuby.Aot {
                 case IExpressionSerializable ser:
                     hint = value.GetType().Name;
                     return Rewrite(ser.CreateExpression());
+
+                // a number, a string or an enum the code holds as an object (Census.IsLiteral): the box made once, at load
+                case var boxed when Type.GetTypeCode(boxed.GetType()) is not (TypeCode.Object or TypeCode.DBNull or TypeCode.DateTime):
+                    hint = "box";
+                    return Expression.Convert(Expression.Constant(boxed, boxed.GetType()), typeof(object));
             }
             Count("UNSUPPORTED constant " + value.GetType().FullName);
             throw new NotSupportedException("cannot re-create a " + value.GetType().FullName + " at load time");

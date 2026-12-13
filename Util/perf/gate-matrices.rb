@@ -10,6 +10,11 @@
 #     --mode NAME=SPEC   one more mode: the switch of the change, e.g. --mode noregex=IR_LIGHT_REGEX=0
 #     --jobs N           (default: the number of CPUs)    --timeout S   per run (default 900)
 #     --out DIR          (default: a new directory under /tmp)
+#     --reuse            keep the runs whose output is in --out DIR already, and run only the others: a gate
+#                        stopped part-way (round twenty's hit a two-hour limit) picks up where it was. A run is
+#                        kept only if what it ran is the same: its command and launcher (the mode's spec), the
+#                        matrix file, and the build it ran (the tree's assemblies) or CRuby's version; a run
+#                        the timeout killed, only under the same --timeout
 #
 # A SPEC is environment assignments and then ir arguments: "IR_LIGHT_FRAMES=0", "-X:NoJIT
 # -X:NoOSR". Every mode runs on both trees with IR_CONFIG=Release unless it sets IR_CONFIG
@@ -36,7 +41,8 @@
 #   cruby!     CRuby itself did not exit 0: the matrix dies before its last rows, and the rows
 #              after the failure are compared by no one (round seventeen); fix the matrix
 # Exit status 1 when any run is DIFF, else 2 when any is died or any matrix is cruby! (the
-# comparison is incomplete, as parallel-tests.sh's 2 is), else 0. OUT/report.txt has the table, OUT/<matrix>/ every output,
+# comparison is incomplete, as parallel-tests.sh's 2 is; also, before anything runs, when one tree's ReadyToRun host
+# loads its startup library and the other's does not), else 0. OUT/report.txt has the table, OUT/<matrix>/ every output,
 # OUT/<matrix>/<mode>.diff the lines a DIFF is about, and OUT/times.tsv each run's seconds (also
 # kept in $TMPDIR/gate-matrices-times.tsv, or $GATE_MATRICES_TIMES, to start the slow ones first).
 require 'optparse'
@@ -45,6 +51,7 @@ require 'tmpdir'
 require 'etc'
 require 'open3'
 require 'shellwords'
+require 'digest'
 
 DEFAULT_MODES = {
   'jit' => '',
@@ -55,7 +62,7 @@ DEFAULT_MODES = {
   'r2r' => 'IR_CONFIG=R2R',
 }
 
-opts = { jobs: Etc.nprocessors, timeout: 900, modes: DEFAULT_MODES.dup, all: false, out: nil }
+opts = { jobs: Etc.nprocessors, timeout: 900, modes: DEFAULT_MODES.dup, all: false, out: nil, reuse: false }
 OptionParser.new do |o|
   o.banner = 'usage: ruby Util/perf/gate-matrices.rb [options] BASE NEW [MATRIX...]'
   o.on('--all') { opts[:all] = true }
@@ -64,12 +71,14 @@ OptionParser.new do |o|
   o.on('--jobs N', Integer) { |n| opts[:jobs] = n }
   o.on('--timeout S', Integer) { |n| opts[:timeout] = n }
   o.on('--out DIR') { |d| opts[:out] = d }
+  o.on('--reuse') { opts[:reuse] = true }
 end.parse!
 abort 'usage: ruby Util/perf/gate-matrices.rb [options] BASE NEW [MATRIX...]' if ARGV.size < 2
 BASE, NEW = ARGV.shift(2).map { |t| File.realpath(t) }
 TREES = { 'base' => BASE, 'new' => NEW }
 TIMEOUT = opts[:timeout]
-OUT = File.expand_path(opts[:out] || Dir.mktmpdir('gate-matrices-'))
+REUSE = opts[:reuse]
+OUT =File.expand_path(opts[:out] || Dir.mktmpdir('gate-matrices-'))
 FileUtils.mkdir_p(OUT)
 CRUBY = ENV['CRUBY'] || 'ruby'
 # CRuby is the expectation: without a working 4.0 every unit would read `cruby!' and the run
@@ -81,6 +90,7 @@ rescue SystemCallError => e
 end
 abort "#{CRUBY} does not run (exit #{status.exitstatus})" unless status.success?
 abort "#{CRUBY} is Ruby #{version}; the matrices' expectation is CRuby 4.0" unless version.start_with?('4.0')
+CRUBY_DESCRIPTION, = Open3.capture2(CRUBY, '-e', 'print RUBY_DESCRIPTION')
 DOTNET = ENV['DOTNET_ROOT'] || '/usr/local/dotnet'
 
 files =
@@ -106,16 +116,38 @@ if opts[:modes].any? { |_, spec| spec.include?('IR_CONFIG=R2R') }
     opts[:modes].reject! { |n, spec| spec.include?('IR_CONFIG=R2R') && skipped << n }
     warn "skipping #{skipped.join(', ')}: no ReadyToRun host as new as the Release build in #{stale.values.join(' and ')}"
   end
+  # The host as a release ships it runs the start-up files from its startup library (IronRuby.Startup.dll,
+  # Util/aot/build-startup.sh), and a Release build that fails to make the library still publishes the host:
+  # it then compiles those files from source, prints what a host with the library prints, and the comparison is
+  # of two different things. Round 19 found the candidate's library had not built since round 17 (a numeric
+  # literal's box the AOT compiler could not emit) while master's had, and no mode said so. Both hosts must
+  # load a library none of whose files is stale, or neither (a machine without the .NET 9 SDK makes none).
+  if opts[:modes].any? { |_, spec| spec.include?('IR_CONFIG=R2R') }
+    uses = TREES.to_h do |who, t|
+      out, = Open3.capture2e({ 'DOTNET_ROOT' => DOTNET, 'IR_CONFIG' => 'R2R', 'IR_STARTUP_DLL_TRACE' => '1' },
+                             File.join(t, 'ir.sh'), '-e', '1')
+      [who, out =~ /^IronRuby\.Startup: loaded / && out =~ /^IronRuby\.Startup: 0 of \d+ files stale/ ? true : false]
+    end
+    if uses.values.uniq.size > 1
+      warn "the ReadyToRun host of #{uses.reject { |_, u| u }.keys.map { |w| TREES[w] }.join(' and ')} runs without " \
+            "its startup library, or with files of it stale, and the other's does not: rebuild it (a Release build " \
+            "on Linux, or Util/aot/build-startup.sh, whose failure says why), or leave the r2r mode out with --modes"
+      exit 2
+    elsif !uses.values.first
+      warn 'note: neither ReadyToRun host loads a startup library; the r2r mode compares hosts without one'
+    end
+  end
 end
 MODES = opts[:modes]
 
 # One launcher per tree and mode, so that int-matrix.py (which takes a single executable) and
 # every other run start ir the same way.
 LAUNCHERS = {}
+BUILDS = {}
 TREES.each do |who, tree|
   MODES.each do |mode, spec|
     words = spec.split
-    env = words.take_while { |w| w =~ /\A[A-Z_][A-Z0-9_]*=/ }
+    env = words.take_while { |w| w =~ /\A[A-Za-z_][A-Za-z0-9_]*=/ }
     args = words.drop(env.size)
     env.unshift('IR_CONFIG=Release') unless env.any? { |e| e.start_with?('IR_CONFIG=') }
     path = File.join(OUT, '.launchers', "#{who}-#{mode}")
@@ -124,6 +156,10 @@ TREES.each do |who, tree|
     File.write(path, "#!/bin/sh\nexec env #{words.join(' ')} \"$@\"\n")
     File.chmod(0o755, path)
     LAUNCHERS[[who, mode]] = path
+    # the build the mode runs, for --reuse: its assemblies' sizes and times
+    config = env.find { |e| e.start_with?('IR_CONFIG=') }.split('=', 2)[1]
+    BUILDS[[who, mode]] = Dir[File.join(tree, "Src/Console/bin/#{config}/net10.0/{ir,IronRuby*,Microsoft.Dynamic,Microsoft.Scripting*}.dll")]
+      .sort.map { |f| "#{File.basename(f)} #{File.size(f)} #{File.mtime(f).to_f}" }.join("\n")
   end
 end
 
@@ -162,10 +198,36 @@ def normalize(text, dir)
   text.gsub(/0x[0-9a-f]{6,16}/, '0x...')
 end
 
-# Runs one job and returns [normalized stdout + exit line, seconds].
+# What a run ran, which --reuse compares before it keeps the run's output: the same mode name with another spec,
+# an edited matrix or a rebuilt tree is a different run under the same file name.
+def signature(unit, who, mode)
+  cmd = command(unit, who, mode)
+  parts = [cmd.join("\0")]
+  # the matrix itself too: int-matrix.rb runs through int-matrix.py, whose command does not name it
+  files = (cmd.select { |w| File.file?(w) } + [unit.file]).uniq
+  parts.concat(files.map { |f| "#{f} #{Digest::SHA256.file(f).hexdigest}" })
+  if who.start_with?('cruby')
+    parts << CRUBY_DESCRIPTION
+  else
+    parts << BUILDS[[who, mode]]
+  end
+  Digest::SHA256.hexdigest(parts.join("\n"))
+end
+
+# Runs one job and returns [normalized stdout + exit line, seconds]; seconds is nil for a run --reuse kept.
 def run(unit, who, mode, tag = nil)
-  dir = Dir.mktmpdir('gm-')
   out = File.join(OUT, unit.name, "#{who}#{mode && "-#{mode}"}#{tag}")
+  # The .txt is written once the run has ended, so one that is there is a whole run, kept if it ran what this
+  # run would (its .sig). A DIFF's runs alone (a tag) are made again every time: they are the check on this
+  # machine's load now.
+  sig = signature(unit, who, mode)
+  # A run the timeout killed is kept only under the same timeout: under a longer one it may finish.
+  if REUSE && tag.nil? && File.exist?("#{out}.txt") && File.exist?("#{out}.sig") &&
+     [sig, "#{sig}\nkilled after #{TIMEOUT}s"].include?(File.read("#{out}.sig"))
+    return [File.binread("#{out}.txt"), nil]
+  end
+  File.delete("#{out}.sig") if File.exist?("#{out}.sig")
+  dir = Dir.mktmpdir('gm-')
   FileUtils.mkdir_p(File.dirname(out))
   t = Process.clock_gettime(Process::CLOCK_MONOTONIC)
   begin
@@ -177,9 +239,11 @@ def run(unit, who, mode, tag = nil)
     File.write("#{out}.err", "#{[unit.name, who, mode].compact.join(' ')}: #{e.message}\n")
     text = "(could not start: #{e.class})\n"
     File.binwrite("#{out}.txt", text)
+    File.write("#{out}.sig", sig)
     return [text, Process.clock_gettime(Process::CLOCK_MONOTONIC) - t]
   end
   status = nil
+  killed = false
   deadline = t + TIMEOUT
   loop do
     _, status = Process.wait2(pid, Process::WNOHANG)
@@ -188,6 +252,7 @@ def run(unit, who, mode, tag = nil)
       Process.kill('KILL', -pid) rescue nil
       _, status = Process.wait2(pid)
       File.write("#{out}.err", "\n(killed after #{TIMEOUT}s)\n", mode: 'a')
+      killed = true
       break
     end
     sleep 0.05
@@ -195,6 +260,7 @@ def run(unit, who, mode, tag = nil)
   text = normalize(File.binread("#{out}.raw").force_encoding('BINARY').scrub, dir)
   text << "\n(exit #{status.exitstatus || "signal #{status.termsig}"})\n"
   File.binwrite("#{out}.txt", text)
+  File.write("#{out}.sig", killed ? "#{sig}\nkilled after #{TIMEOUT}s" : sig)
   [text, Process.clock_gettime(Process::CLOCK_MONOTONIC) - t]
 ensure
   FileUtils.rm_rf(dir) if dir
@@ -213,6 +279,7 @@ jobs.sort_by! { |u, who, mode| -(last[key[u, who, mode]] || (u.name == 'int-matr
 
 results = {}
 times = []
+reused = 0
 lock = Mutex.new
 queue = Queue.new
 jobs.each { |j| queue << j }
@@ -224,7 +291,11 @@ workers = Array.new(opts[:jobs]) do
       text, secs = run(*j)
       lock.synchronize do
         results[j] = text
-        times << [secs.round(1), j[0].name, j[1], j[2]]
+        if secs
+          times << [secs.round(1), j[0].name, j[1], j[2]]
+        else
+          reused += 1
+        end
         done += 1
         $stderr.print "\r#{done}/#{jobs.size} runs" if $stderr.tty?
       end
@@ -309,7 +380,7 @@ end
 wall = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).round
 width = units.map { |u| u.name.size }.max
 report = +"#{units.size} matrices, #{MODES.size} modes (#{MODES.map { |n, s| s.empty? ? n : "#{n}: #{s}" }.join('; ')}), " \
-         "#{jobs.size} runs, #{opts[:jobs]} at a time: #{wall}s\n"
+         "#{jobs.size} runs#{" (#{reused} kept from #{OUT})" if reused > 0}, #{opts[:jobs]} at a time: #{wall}s\n"
 report << "skipped: #{skipped.join(', ')} (no current ReadyToRun host)\n" unless skipped.empty?
 report << "base #{BASE}\nnew  #{NEW}\n\n"
 report << "#{''.ljust(width)}  #{MODES.keys.map { |m| m.ljust(12) }.join}\n"

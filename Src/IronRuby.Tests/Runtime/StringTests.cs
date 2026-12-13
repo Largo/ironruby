@@ -1569,5 +1569,367 @@ p $target.setbyte(1, 66), $target
 ""aBc""
 ");
         }
+
+        /// <summary>
+        /// #partition and #rpartition with a String separator are answered in C# (rb_str_partition): the separator in the
+        /// answer is the argument itself, the other pieces are plain Strings of the receiver's encoding, and the empty
+        /// pieces of a separator that is not found are two Strings.
+        /// </summary>
+        public void String_PartitionString1() {
+            TestOutput(@"
+class PS < String; end
+q = '""'
+r = 'ab""cd""e'.partition(q)
+p r, r[1].equal?(q)
+r = 'ab""cd""e'.rpartition(q)
+p r, r[1].equal?(q)
+f = '""'.freeze
+p 'a""b'.partition(f)[1].frozen?, 'a""b'.rpartition(f)[1].equal?(f)
+s = PS.new(""éa\""日cd"")
+r = s.partition(PS.new('""'))
+p r.map(&:size), r.map(&:class)
+r = s.partition('#')
+p r.map(&:size), r.map(&:class), r[0].equal?(s), r[1].equal?(r[2])
+r = s.rpartition('#')
+p r.map(&:size), r.map(&:class), r[2].equal?(s)
+p 'abc'.partition(''), 'abc'.rpartition('')
+p ""ab\""\xE9"".b.partition('""'), ""a\xFF\""b\"""".rpartition('""')
+p((begin; ""é\"""".partition(""\xE9"".b); rescue => e; e.class; end))
+", @"
+[""ab"", ""\"""", ""cd\""e""]
+true
+[""ab\""cd"", ""\"""", ""e""]
+true
+true
+true
+[2, 1, 3]
+[String, PS, String]
+[6, 0, 0]
+[String, String, String]
+false
+false
+[0, 0, 6]
+[String, String, String]
+false
+["""", """", ""abc""]
+[""abc"", """", """"]
+[""ab"", ""\"""", ""\xE9""]
+[""a\xFF\""b"", ""\"""", """"]
+Encoding::CompatibilityError
+");
+        }
+
+        /// <summary>
+        /// #end_with? with one String suffix takes no scope, and an ASCII suffix on a UTF-8 or single byte receiver is compared
+        /// where the two strings are (MutableString.EndsWithAscii); in the encodings where an ASCII byte can be the second
+        /// byte of a character, and for a suffix that is not ASCII, the suffix still has to start on a character boundary.
+        /// </summary>
+        public void String_EndWithString1() {
+            TestOutput(@"
+class ES < String; end
+def ew(s, x) = s.end_with?(x)
+u = ""café 日本-end""
+p ew('hello', 'llo'), ew('hello', 'o'), ew('hello', ''), ew('hello', 'hello'), ew('hello', 'xhello'), ew('hello', 'ell')
+p ew(u, '-end'), ew(u, 'd'), ew(u, ""本-end""), ew(u, 'end '), ew(u.b, '-end'), ew(u, '-end'.b)
+p ew(ES.new('abc'), ES.new('bc')), ew(+'', ''), ew(+'', 'a')
+# a suffix has to start on a character boundary
+p ew(""é"", ""\xA9"".b) rescue p $!.class
+p ew(""é"", ""\xA9"".dup.force_encoding('UTF-8')), ew(""a\xE9b"".dup.force_encoding('UTF-8'), 'b')
+p ew(""Abc\x83\x41"".dup.force_encoding('Shift_JIS'), 'A'), ew(""\xA4\xA2a"".dup.force_encoding('EUC-JP'), 'a')
+p ew(""ab\xFF"".b, ""\xFF"".b), ew(""ab\xFFc"".b, 'c'), ew('abc'.dup.force_encoding('US-ASCII'), 'bc')
+p ew('abc'.encode('UTF-16LE'), 'c'.encode('UTF-16LE'))
+p((begin; ew('abc'.encode('UTF-16LE'), 'c'); rescue => e; e.class; end))
+p 'hello'.end_with?('x', 'lo'), 'hello'.end_with?, ew(u, u.dup)
+x = +'abc'; x << ""é""; x.size
+p ew(x, 'c'), ew(x, ""cé""), x.encoding, x.size
+", @"
+true
+true
+true
+true
+false
+false
+true
+true
+true
+false
+true
+true
+true
+true
+false
+Encoding::CompatibilityError
+false
+true
+false
+true
+true
+true
+true
+true
+Encoding::CompatibilityError
+true
+false
+true
+false
+true
+#<Encoding:UTF-8>
+4
+");
+        }
+
+        /// <summary>
+        /// #count with one set that is a single ASCII character counts it without building the selectors (rb_str_count's own
+        /// shortcut); a lone ^, - or \ is the character itself, a broken receiver raises, and Shift_JIS's second bytes are not
+        /// counted.
+        /// </summary>
+        public void String_CountOneCharacter1() {
+            TestOutput(@"
+class CS < String; end
+def c(s, x) = s.count(x)
+u = ""café-日本-a^b\\c \u{1F600}a""
+p c('hello world', 'l'), c('hello', 'z'), c(+'', 'a'), c('a-b-c', '-'), c('a^b^', '^'), c('a\\b', '\\')
+p c(u, 'a'), c(u, '-'), c(u, '^'), c(u, '\\'), c(u.b, 'a'), c(u, 'a'.b), c(CS.new(u), CS.new('a'))
+p c(u, ""é""), c(u, ""\u{1F600}""), c(u, 'a-c'), c(u, '^a'), c(u, ''), 'hello'.count('l', 'lo'), 'hello'.count('a-z', '^l')
+p c(""a\xE9a"".b, 'a'), c(""a\xE9a"".b, ""\xE9"".b), c('aba'.dup.force_encoding('US-ASCII'), 'a')
+p c(""\xA4\xA2A\x83\x41"".dup.force_encoding('Shift_JIS'), 'A') rescue p $!.class
+p c(""a\x83\x41A"".dup.force_encoding('Shift_JIS'), 'A')
+p c('aba'.encode('UTF-16LE'), 'a'.encode('UTF-16LE'))
+[[""a\xFFa"".dup.force_encoding('UTF-8'), 'a'], ['aba'.encode('UTF-16LE'), 'a'], ['aba', nil], ['aba', 1]].each do |s, x|
+  begin
+    p c(s, x)
+  rescue => e
+    puts ""#{e.class}: #{e.message}""
+  end
+end
+begin; 'aba'.count; rescue => e; puts ""#{e.class}: #{e.message}""; end
+o = Object.new; def o.to_str = 'a'
+p c('aba', o)
+x = +'ab'; x << 'a'; x.setbyte(1, 97)
+p c(x, 'a')
+", @"
+3
+0
+0
+2
+2
+1
+3
+2
+1
+1
+3
+3
+3
+1
+1
+6
+13
+0
+2
+3
+2
+1
+2
+1
+1
+2
+ArgumentError: invalid byte sequence in UTF-8
+Encoding::CompatibilityError: incompatible character encodings: UTF-16LE and UTF-8
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of Integer into String
+ArgumentError: wrong number of arguments (given 0, expected 1+)
+2
+3
+");
+        }
+
+        /// <summary>
+        /// String#sub and #sub! with one argument that is neither a Regexp nor a String: without a block MRI's arity error
+        /// (given 1, expected 2), with one the pattern of get_pat_quoted - #to_str, or "wrong argument type Odd (expected Regexp)"
+        /// in String#sub's frame. The binder used to fall through to the block overload ("tried to create Proc object without a
+        /// block") and named the class of the previous call's argument.
+        /// </summary>
+        public void String_SubPatternArgument1() {
+            TestOutput(@"
+require 'ruby4'
+class S; def to_str = ""b""; end
+class Odd; end
+def t(s); r = yield; puts ""#{s}: #{r.inspect}""; rescue Exception => e; puts ""#{s}: #{e.class}: #{e.message} | #{e.backtrace_locations.map(&:label).first(1).join}""; end
+t(""sub S blk"") { ""abc"".sub(S.new) { ""X"" } }
+t(""sub S"") { ""abc"".sub(S.new) }
+t(""sub S str"") { ""abc"".sub(S.new, ""X"") }
+t(""sub odd"") { ""abc"".sub(Odd.new) }
+t(""sub odd blk"") { ""abc"".sub(Odd.new) { ""X"" } }
+t(""sub nil"") { ""abc"".sub(nil) }
+t(""sub nil blk"") { ""abc"".sub(nil) { ""X"" } }
+t(""sub 1 blk"") { ""abc"".sub(1) { ""X"" } }
+t(""sub re"") { ""abc"".sub(/b/) }
+t(""sub str"") { ""abc"".sub(""b"") }
+t(""sub re blk"") { ""abc"".sub(/b/) { ""X"" } }
+t(""sub str blk"") { ""abc"".sub(""b"") { ""X"" } }
+t(""sub $~"") { ""abc"".sub(S.new) { $~[0] + ""!"" } }
+t(""sub! S blk"") { (+""abc"").sub!(S.new) { ""X"" } }
+t(""sub! S"") { (+""abc"").sub!(S.new) }
+t(""sub! odd"") { (+""abc"").sub!(Odd.new) }
+t(""sub! odd blk"") { (+""abc"").sub!(Odd.new) { ""X"" } }
+t(""sub! re"") { (+""abc"").sub!(/b/) }
+t(""sub! re blk"") { (+""abc"").sub!(/b/) { ""X"" } }
+t(""sub! frozen odd"") { ""abc"".freeze.sub!(Odd.new) }
+t(""sub! frozen odd blk"") { ""abc"".freeze.sub!(Odd.new) { ""X"" } }
+", @"
+sub S blk: ""aXc""
+sub S: ArgumentError: wrong number of arguments (given 1, expected 2) | String#sub
+sub S str: ""aXc""
+sub odd: ArgumentError: wrong number of arguments (given 1, expected 2) | String#sub
+sub odd blk: TypeError: wrong argument type Odd (expected Regexp) | String#sub
+sub nil: ArgumentError: wrong number of arguments (given 1, expected 2) | String#sub
+sub nil blk: TypeError: wrong argument type nil (expected Regexp) | String#sub
+sub 1 blk: TypeError: wrong argument type Integer (expected Regexp) | String#sub
+sub re: ArgumentError: wrong number of arguments (given 1, expected 2) | String#sub
+sub str: ArgumentError: wrong number of arguments (given 1, expected 2) | String#sub
+sub re blk: ""aXc""
+sub str blk: ""aXc""
+sub $~: ""ab!c""
+sub! S blk: ""aXc""
+sub! S: ArgumentError: wrong number of arguments (given 1, expected 2) | String#sub!
+sub! odd: ArgumentError: wrong number of arguments (given 1, expected 2) | String#sub!
+sub! odd blk: TypeError: wrong argument type Odd (expected Regexp) | String#sub!
+sub! re: ArgumentError: wrong number of arguments (given 1, expected 2) | String#sub!
+sub! re blk: ""aXc""
+sub! frozen odd: ArgumentError: wrong number of arguments (given 1, expected 2) | String#sub!
+sub! frozen odd blk: TypeError: wrong argument type Odd (expected Regexp) | String#sub!
+");
+        }
+
+        /// <summary>
+        /// String#scrub! refuses a replacement together with a block first, valid string or not, frozen or not, as #scrub and
+        /// MRI's str_scrub do.
+        /// </summary>
+        public void String_ScrubBangPair1() {
+            TestOutput(@"
+require 'ruby4'
+def t(s); r = yield; puts ""#{s}: #{r.inspect}""; rescue Exception => e; puts ""#{s}: #{e.class}: #{e.message} | #{e.backtrace_locations.map(&:label).first(1).join}""; end
+t(""scrub! valid"") { (+""abc"").scrub!(1) { } }
+t(""scrub! invalid"") { (+""a\xffc"").scrub!(""?"") { } }
+t(""scrub! frozen"") { ""abc"".freeze.scrub!(""?"") { } }
+t(""scrub! nil blk"") { (+""a\xffc"").scrub!(nil) { ""!"" } }
+t(""scrub! repl"") { (+""a\xffc"").scrub!(""?"") }
+t(""scrub! valid blk"") { (+""abc"").scrub! { raise ""x"" } }
+t(""scrub pair"") { ""abc"".scrub(""?"") { } }
+", @"
+scrub! valid: ArgumentError: both of block and replacement given | String#scrub!
+scrub! invalid: ArgumentError: both of block and replacement given | String#scrub!
+scrub! frozen: ArgumentError: both of block and replacement given | String#scrub!
+scrub! nil blk: ""a!c""
+scrub! repl: ""a?c""
+scrub! valid blk: ""abc""
+scrub pair: ArgumentError: both of block and replacement given | String#scrub
+");
+        }
+
+        /// <summary>
+        /// #tr of one ASCII character for another copies the receiver with the one replaced, without a map of the two sets:
+        /// a lone ^ or - is the character itself, the answer is a plain String in the receiver's encoding, a second byte of a
+        /// Shift_JIS character is not replaced, and a broken receiver raises.
+        /// </summary>
+        public void String_TrOneCharacter1() {
+            TestOutput(@"
+class TS < String; end
+def tr1(s, a, b) = s.tr(a, b)
+u = ""café-日本-a^b \u{1F600}-""
+p tr1('a-b-c', '-', '_'), tr1('abc', 'x', 'y'), tr1(+'', 'a', 'b'), tr1('a^b', '^', '-'), tr1('a-b', '-', '^'), tr1('a\\b', '\\', '/')
+r = tr1(u, '-', '_')
+p r.size, r.count('_'), r.count('-'), r.encoding, r.valid_encoding?, r.equal?(u), u.count('-')
+r = tr1(u.b, '-', '_'); p r.count('_'), r.encoding, r.bytesize
+s = TS.new('a-b'); r = tr1(s, '-', '_'); p r, r.class, s
+r = tr1(s, 'x', '_'); r << '!'; p r, r.class, s, r.equal?(s)
+p tr1('a-b', '-'.b, '_'), tr1('a-b', '-', '_'.b).encoding, tr1('a-b'.dup.force_encoding('US-ASCII'), '-', '_').encoding
+p tr1('a-b'.freeze, '-', '_').frozen?, tr1(""a\xE9-"".b, '-', '_')
+p tr1(""\x83\x5F_"".dup.force_encoding(""Shift_JIS""), ""_"", ""-"").bytes
+p tr1('a-b', '-', ""é"").bytes, tr1(""aéb"", ""é"", '-'), tr1('a--b', '-', ''), 'a--b'.tr_s('-', '_'), tr1('abc', 'a-b', '_')
+[[""a\xFF-"".dup.force_encoding('UTF-8'), '-', '_'], ['a-b'.encode('UTF-16LE'), '-', '_'], ['a-b', nil, '_'], ['a-b', '-', 1]].each do |x, a, b|
+  begin
+    p tr1(x, a, b)
+  rescue => e
+    puts ""#{e.class}: #{e.message}""
+  end
+end
+x = +'a-b'; p x.tr!('-', '_'), x, x.tr!('-', '_')
+", @"
+""a_b_c""
+""abc""
+""""
+""a-b""
+""a^b""
+""a/b""
+14
+3
+0
+#<Encoding:UTF-8>
+true
+false
+3
+3
+#<Encoding:BINARY (ASCII-8BIT)>
+22
+""a_b""
+String
+""a-b""
+""a-b!""
+String
+""a-b""
+false
+""a_b""
+#<Encoding:UTF-8>
+#<Encoding:US-ASCII>
+false
+""a\xE9_""
+[131, 95, 45]
+[97, 195, 169, 98]
+""a-b""
+""ab""
+""a_b""
+""__c""
+ArgumentError: invalid byte sequence in UTF-8
+Encoding::CompatibilityError: incompatible character encodings: UTF-16LE and UTF-8
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of Integer into String
+""a_b""
+""a_b""
+nil
+");
+        }
+
+        /// <summary>
+        /// CRuby's converters from UTF-8 write a few characters as bytes its converters to UTF-8 leave undefined - Big5-HKSCS
+        /// writes U+20AC as A3E1, U+2550 as F9F9, U+FF0F as A1FE - so encoding refuses the bytes UndefinedConversions has only for a
+        /// character CRuby does not write as them; read back they stay undefined. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Encode_OneWayToCodePage1() {
+            TestOutput(@"
+p ""€"".encode(""Big5-HKSCS""), ""price: 5€"".encode(""Big5-HKSCS"", undef: :replace)
+p ""\u2550\uFF0F"".encode(""Big5-HKSCS""), Encoding::Converter.new(""UTF-8"", ""Big5-HKSCS"").convert(""€"")
+begin
+  ""\xA3\xE1"".b.force_encoding(""Big5-HKSCS"").encode(""UTF-8"")
+rescue Encoding::UndefinedConversionError => e
+  p e.message
+end
+begin
+  ""\uF8F0"".encode(""Shift_JIS"")
+rescue Encoding::UndefinedConversionError => e
+  p e.message
+end
+p ""\uE000"".encode(""Windows-31J"")
+", @"
+""\x{A3E1}""
+""price: 5\x{A3E1}""
+""\x{F9F9}\x{A1FE}""
+""\x{A3E1}""
+""\""\\xA3\\xE1\"" from Big5-HKSCS to UTF-8""
+""U+F8F0 from UTF-8 to Shift_JIS""
+""\x{F040}""
+");
+        }
     }
 }

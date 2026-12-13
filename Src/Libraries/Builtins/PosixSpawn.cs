@@ -647,11 +647,32 @@ namespace IronRuby.Builtins {
             if ((flags & WNOHANG) != 0) {
                 return WaitPid(context, pid, flags);
             }
-            // waiting for a child (Process.wait, system, `cmd`) is "sleep" in MRI
-            using (RubyUtils.BlockingWait.EnterNative()) {
-                return WaitPid(context, pid, flags);
+            if (IsWindows) {
+                // waiting for a child (Process.wait, system, `cmd`) is "sleep" in MRI
+                using (RubyUtils.BlockingWait.EnterNative()) {
+                    return WaitPid(context, pid, flags);
+                }
+            }
+            // MRI's waitpid gives way to Thread#raise, Thread#kill and a trap handler: Timeout.timeout(1) { Process.wait(pid) }
+            // ends after a second (EnvUtil's terminate relies on it to go on to KILL a child that will not die). A blocking
+            // waitpid(2) here is broken off by nothing, so it is waitpid with WNOHANG between sleeps, Kernel#sleep's, which are
+            // "sleep" and end at an interrupt: a millisecond for the first ten, so that a child that is quick is reaped within
+            // one of its end, then twice as long each time up to MaxWaitPidPollMilliseconds.
+            int delay = 1;
+            for (int polls = 0; ; polls++) {
+                object result = WaitPid(context, pid, flags | WNOHANG);
+                if (result != null) {
+                    return result;
+                }
+                IronRuby.Builtins.ThreadOps.DoSleep(delay);
+                if (polls >= 10) {
+                    delay = Math.Min(delay * 2, MaxWaitPidPollMilliseconds);
+                }
             }
         }
+
+        // the longest sleep between two looks at a child that is still running
+        private const int MaxWaitPidPollMilliseconds = 10;
 
         private static object WaitPid(RubyContext/*!*/ context, int pid, int flags) {
             if (IsWindows) {

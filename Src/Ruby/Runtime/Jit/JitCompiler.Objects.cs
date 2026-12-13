@@ -150,6 +150,61 @@ namespace IronRuby.Runtime.Jit {
             return Ast.Constant(value, typeof(object));
         }
 
+        /// <summary>IR_JIT_QUALIFIED_CONSTANT=0: `expr::C' keeps a method out of the typed body, as before.</summary>
+        internal static readonly bool QualifiedConstantsEnabled = Environment.GetEnvironmentVariable("IR_JIT_QUALIFIED_CONSTANT") != "0";
+
+        /// <summary>
+        /// `self::C', `x::C', `@m::C', `self.class::C': a constant qualified by a value the typed body reads without a call other
+        /// than Kernel#class (EmitClassCall).
+        /// </summary>
+        internal static bool IsExpressionQualified(ConstantVariable/*!*/ node) {
+            var q = node.Qualifier;
+            var call = q as MethodCall;
+            if (call != null && IsClassCall(call)) { q = call.Target; }
+            return QualifiedConstantsEnabled && (q is SelfReference || q is LocalVariable || q is InstanceVariable);
+        }
+
+        /// <summary>IR_JIT_CLASS_CALL=0: `v.class' keeps a method out of the typed body, as before.</summary>
+        internal static readonly bool ClassCallsEnabled = Environment.GetEnvironmentVariable("IR_JIT_CLASS_CALL") != "0";
+
+        /// <summary>`v.class' with no arguments and no block, v any value.</summary>
+        internal static bool IsClassCall(MethodCall/*!*/ node) {
+            return ClassCallsEnabled && node.Target != null && node.MethodName == "class" && node.Block == null &&
+                (node.Arguments == null || node.Arguments.Expressions.Length == 0);
+        }
+
+        /// <summary>
+        /// `v.class': Kernel#class's answer once the site finds v's class to resolve the name to it (JitRuntime.ClassOfValue,
+        /// the identity calls' site), a deopt otherwise. A refinement active at the call would be what it reaches, so none may be.
+        /// </summary>
+        private MSA.Expression/*!*/ EmitClassCall(MethodCall/*!*/ node, out JT type) {
+            if (!_refinements.IsEmpty) { throw Bail("class with refinements active"); }
+            JT tt;
+            var target = Emit(node.Target, out tt);
+            var site = new JitRuntime.IdentityCallSite("class", LibraryMethods("class", _context.ObjectClass), null);
+            _canDeopt = true;
+            type = JT.Obj;
+            return Ast.Call(JitRuntime.M("ClassOfValue"), Ast.Constant(_context), Coerce(target, tt, JT.Obj), Ast.Constant(site));
+        }
+
+        /// <summary>
+        /// `expr::C': the qualifier, then the constant the generic bodies read for that module before
+        /// (JitRuntime.ExpressionQualifiedConstant), a deopt on anything else. A constant no generic body has compiled yet is
+        /// declined: the typed body has nothing to read it from.
+        /// </summary>
+        private MSA.Expression/*!*/ EmitExpressionQualifiedConstant(ConstantVariable/*!*/ node, out JT type) {
+            // the cache of the node's own read, `expr::C' (path length 1)
+            var cache = _context.TryGetExpressionQualifiedConstantCache(node, 1);
+            if (cache == null) { throw Bail("constant " + node.Name + " qualified by a value no generic body has read"); }
+            JT qt;
+            var qualifier = Emit(node.Qualifier, out qt);
+            if (qt == JT.None || qt == JT.Never) { throw Bail("constant qualified by a value that jumps away"); }
+            _canDeopt = true;
+            type = JT.Obj;
+            return Ast.Call(JitRuntime.M("ExpressionQualifiedConstant"), Coerce(qualifier, qt, JT.Obj),
+                Ast.Constant(cache), Ast.Constant(_context));
+        }
+
         // the module the last constant ResolveConstant resolved was found in
         private RubyModule _resolvedConstantOwner;
 
@@ -222,6 +277,12 @@ namespace IronRuby.Runtime.Jit {
             var whens = node.WhenClauses;
             var variables = new List<MSA.ParameterExpression>();
             var init = new List<MSA.Expression>();
+            // a case whose value nothing reads makes its arms for their effects only (as EmitIf: IsDiscarded)
+            bool discarded = IsDiscarded(node);
+            if (discarded) {
+                foreach (var when in whens) { DiscardLast(when.Statements); }
+                DiscardLast(node.ElseStatements);
+            }
             CaseSubject subject = null;
             if (node.Value != null) {
                 JT st;
@@ -267,8 +328,16 @@ namespace IronRuby.Runtime.Jit {
             }
             _pure &= pureAfterArms;
 
-            for (int i = whens.Length - 1; i >= 0; i--) {
-                result = Join(tests[i], thens[i], thenTypes[i], result, resultType, out resultType);
+            JT merged = resultType;
+            for (int i = whens.Length - 1; i >= 0; i--) { merged = Merge(thenTypes[i], merged); }
+            if (discarded && merged == JT.Obj) {
+                for (int i = whens.Length - 1; i >= 0; i--) { result = JoinDiscarded(tests[i], thens[i], result); }
+                result = Ast.Block(typeof(object), result, Ast.Constant(null, typeof(object)));
+                resultType = JT.Obj;
+            } else {
+                for (int i = whens.Length - 1; i >= 0; i--) {
+                    result = Join(tests[i], thens[i], thenTypes[i], result, resultType, out resultType);
+                }
             }
             type = resultType;
 
@@ -524,15 +593,30 @@ namespace IronRuby.Runtime.Jit {
             var statements = body.Statements;
             if (statements == null || statements.Count == 0) { return null; }
             var call = statements.Last as MethodCall;
-            if (call == null || call.MethodName != "new" || call.Block != null || !(call.Target is ConstantVariable)) { return null; }
+            return (call != null && IsConstructionShape(call)) ? call : null;
+        }
+
+        /// <summary>
+        /// `C.new(a, ...)' anywhere in a method body: the initialize it runs is Ruby code, so the call is one that may run Ruby
+        /// code (RubyCall) - it ends its statement, is the value of `x = C.new(...)', is an argument of a direct call that ends
+        /// one, or is the body's value; anywhere else the body is declined. IR_JIT_NEW_ANYWHERE=0: only the tail construction.
+        /// </summary>
+        internal static bool IsConstruction(MethodCall/*!*/ node) {
+            return _constructionsAnywhere && IsConstructionShape(node);
+        }
+
+        private static readonly bool _constructionsAnywhere = Environment.GetEnvironmentVariable("IR_JIT_NEW_ANYWHERE") != "0";
+
+        private static bool IsConstructionShape(MethodCall/*!*/ call) {
+            if (call.MethodName != "new" || call.Block != null || !(call.Target is ConstantVariable)) { return false; }
             var args = call.Arguments;
             if (args != null) {
-                if (args.Expressions.Length > JitRuntime.MaxConstructionArity) { return null; }
+                if (args.Expressions.Length > JitRuntime.MaxConstructionArity) { return false; }
                 foreach (var arg in args.Expressions) {
-                    if (arg is SplattedArgument || arg is HashConstructor) { return null; }
+                    if (arg is SplattedArgument || arg is HashConstructor) { return false; }
                 }
             }
-            return call;
+            return true;
         }
 
         /// <summary>
@@ -576,6 +660,8 @@ namespace IronRuby.Runtime.Jit {
             _pure = false;
             _effectNotOnSelf = true;
             _construction = true;
+            // the initialize may redefine a method or reassign a constant this body was compiled under, or enable a TracePoint
+            RubyCall(node);
             type = JT.Obj;
             return HelperCall(node, JitRuntime.M("Construct" + argc), callArgs.ToArray());
         }
@@ -806,6 +892,11 @@ namespace IronRuby.Runtime.Jit {
         /// Integer#&lt;=&gt; cannot coerce, `b &lt;=&gt; v' is nil and the test false (see NoCoerce).
         /// </summary>
         private MSA.Expression/*!*/ EmitRangeTest(RangeExpression/*!*/ range, CaseSubject/*!*/ subject) {
+            bool endless = IsNilLiteral(range.End), beginless = IsNilLiteral(range.Begin);
+            if (endless || beginless) {
+                if (endless && beginless) { throw Bail("when of a range without bounds"); }
+                return EmitOpenRangeTest(range, subject, endless);
+            }
             int b = RangeBound(range.Begin), e = RangeBound(range.End);
             bool exclusive = range.IsExclusive;
             if (!IsBuiltinMethod(_context.GetClass(typeof(IronRuby.Builtins.Range)), "===")) { throw Bail("Range#=== is not the built-in one"); }
@@ -851,6 +942,49 @@ namespace IronRuby.Runtime.Jit {
                 if (NoCoerce(KindClass(k))) { mask |= 1 << k; }
             }
             return mask;
+        }
+
+        /// <summary>
+        /// `(b..) === v' and `(..e) === v' / `(...e) === v' with an Integer literal bound: r_cover_p asks
+        /// only `b &lt;=&gt; v' of an endless range and only `v &lt;=&gt; e' of a beginless one. The second
+        /// is the subject's own &lt;=&gt;, so of a beginless range only an Integer or a Float is answered
+        /// here and any other subject deopts; an endless one is false for what Integer#&lt;=&gt; cannot
+        /// coerce, as a range with both ends is (EmitRangeTest).
+        /// </summary>
+        private MSA.Expression/*!*/ EmitOpenRangeTest(RangeExpression/*!*/ range, CaseSubject/*!*/ subject, bool endless) {
+            int bound = RangeBound(endless ? range.Begin : range.End);
+            bool exclusive = range.IsExclusive;
+            if (!IsBuiltinMethod(_context.GetClass(typeof(IronRuby.Builtins.Range)), "===")) { throw Bail("Range#=== is not the built-in one"); }
+            RequireBuiltin(JT.Int, "<=>");
+            bool floats = IsBuiltinMethod(KindClass(JitRuntime.KindFloat), "<=>");
+
+            var v = subject.Value;
+            switch (subject.Type) {
+                case JT.Int:
+                case JT.Lng:
+                    return BeyondBound(v, Ast.Constant(bound), endless, exclusive);
+                case JT.Dbl:
+                    if (!floats) { throw Bail("Float#<=> is not the built-in one"); }
+                    return BeyondBound(v, Ast.Constant((double)bound), endless, exclusive);
+                case JT.Obj:
+                    _canDeopt = true;
+                    return Ast.Condition(
+                        Ast.TypeIs(v, typeof(int)),
+                        BeyondBound(Ast.Unbox(v, typeof(int)), Ast.Constant(bound), endless, exclusive),
+                        Ast.Call(JitRuntime.M("CaseOpenIntRange"), v, Ast.Constant(bound), Ast.Constant(endless), Ast.Constant(exclusive),
+                            Ast.Constant(floats), Ast.Constant(endless ? NoCoerceKinds() : 0))
+                    );
+                default:
+                    throw Bail("when of a Range on a " + subject.Type);
+            }
+        }
+
+        /// <summary>`bound &lt;= v' for an endless range, `v &lt;= bound' or `v &lt; bound' for a beginless one.</summary>
+        private static MSA.Expression/*!*/ BeyondBound(MSA.Expression/*!*/ v, MSA.Expression/*!*/ bound, bool endless, bool exclusive) {
+            if (v.Type != bound.Type) {
+                bound = Ast.Convert(bound, v.Type);
+            }
+            return endless ? Ast.LessThanOrEqual(bound, v) : exclusive ? Ast.LessThan(v, bound) : Ast.LessThanOrEqual(v, bound);
         }
 
         /// <summary>A bound of a when's range: an Integer literal, or a constant holding an Int32.</summary>
@@ -1729,6 +1863,21 @@ namespace IronRuby.Runtime.Jit {
             if (ivar != null) {
                 return _hints.SelfSample != null && _context.TryGetInstanceVariable(_hints.SelfSample, ivar.Name, out sample);
             }
+            // `x.parent' as a receiver (IR_JIT_ATTR_CHAINS): what the sampled x's reader variable holds now - a profile,
+            // as for a local assigned from such a read (TrySampleOfLocal); the read or write checks the class it meets
+            var chained = receiver as MethodCall;
+            if (chained != null) {
+                if (!AttrChains || !IsAttrChain(chained, 1) || _sampleDepth > 4) { return false; }
+                object owner;
+                _sampleDepth++;
+                try {
+                    if (!TrySample(chained.Target, out owner) || !(owner is RubyObject)) { return false; }
+                } finally {
+                    _sampleDepth--;
+                }
+                string readerVariable = JitRuntime.SelfAttrSite.ReaderVariable(JitRuntime.ClassOf(_context, owner), chained.MethodName, true);
+                return readerVariable != null && _context.TryGetInstanceVariable(owner, readerVariable, out sample);
+            }
             var local = receiver as LocalVariable;
             if (local != null && _hints.ArgSamples != null && local.DefinitionLexicalDepth == _scopeDepth) {
                 int i = Array.IndexOf(_paramNames, local.Name);
@@ -1804,20 +1953,37 @@ namespace IronRuby.Runtime.Jit {
             internal Dictionary<string, RExpr>/*!*/ Sources() {
                 foreach (var name in _many) {
                     RExpr first;
-                    if (_sources.TryGetValue(name, out first)) { _first[name] = first; _sources.Remove(name); }
+                    if (_sources.TryGetValue(name, out first)) {
+                        RExpr next;
+                        _first[name] = (IsNil(first) && _afterNil.TryGetValue(name, out next)) ? next : first;
+                        _sources.Remove(name);
+                    }
                 }
                 return _sources;
             }
 
+            private static bool IsNil(RExpr/*!*/ e) {
+                var literal = e as Literal;
+                return literal != null && literal.GetType() == typeof(Literal) && literal.Value == null;
+            }
+
             // the right side of the first plain `x = v' of each local assigned more than once, if the first
-            // assignment is one (after Sources)
+            // assignment is one, or of the second if the first is `x = nil' (after Sources)
             internal Dictionary<string, RExpr>/*!*/ FirstSources() {
                 return _first;
             }
 
+            // the right side of the second plain `x = v' of a local whose first is `x = nil' (`y = nil' before a loop that
+            // assigns `y = x': CD's tree_insert), for FirstSources
+            private readonly Dictionary<string, RExpr>/*!*/ _afterNil = new Dictionary<string, RExpr>();
+
             public override bool Enter(SimpleAssignmentExpression/*!*/ node) {
                 var target = node.Left as LocalVariable;
                 if (target != null) {
+                    RExpr first;
+                    if (node.Operation == null && _sources.TryGetValue(target.Name, out first) && IsNil(first) && !_afterNil.ContainsKey(target.Name)) {
+                        _afterNil[target.Name] = node.Right;
+                    }
                     if (node.Operation != null || _sources.ContainsKey(target.Name)) {
                         _many.Add(target.Name);
                     } else {
@@ -1845,11 +2011,17 @@ namespace IronRuby.Runtime.Jit {
             if (!TrySample(target, out sample) || !(sample is RubyObject)) {
                 // A local nothing samples (UnsampledAttrVariable): ReadSelfAttr binds to whatever class the object has
                 // and deopts unless the name is the same variable's reader there. Its value is an object.
-                string name = UnsampledAttrVariable(target as LocalVariable, node.MethodName, false);
-                if (name == null || CanFallBack(target)) { return null; }
+                string name = UnsampledAttrVariable(target, node.MethodName, false);
+                // After the first effect (-X:JITResume) it is the fallback read the sampled one makes below: TryReadAttr binds
+                // to the class it meets and calls the method where that is not the variable's reader (IR_JIT_CHAIN_OBJECTS).
+                if (name == null || CanFallBack(target) && !ChainObjects) { return null; }
                 NoteUnsampledObject(target as LocalVariable);
                 JT lt;
                 var localReceiver = Coerce(Emit(target, out lt), lt, JT.Obj);
+                if (CanFallBack(target)) {
+                    type = JT.Obj;
+                    return EmitFallbackRead(node, localReceiver, name);
+                }
                 _canDeopt = true;
                 type = JT.Obj;
                 return Ast.Call(JitRuntime.M("ReadSelfAttr"), Ast.Constant(_context), localReceiver,
@@ -1920,6 +2092,17 @@ namespace IronRuby.Runtime.Jit {
             return TrySample(local, out sample) && sample is RubyObject;
         }
 
+        private string UnsampledAttrVariable(RExpr target, string/*!*/ name, bool writer) {
+            // a chain of attr_reader reads nothing samples (`y.left.parent = x' where the profiled y's left was nil,
+            // IR_JIT_ATTR_CHAINS): the strict agreement of every class's accessors of the name, as for a local below
+            var chained = target as MethodCall;
+            if (chained != null) {
+                if (!AttrChains || !JitRuntime.InlineUnsampled || !_refinements.IsEmpty || !IsAttrChain(chained, 1)) { return null; }
+                return AgreedAccessorVariable(JitStub.ClassesDefining(_context, name, true, true), name, writer, true);
+            }
+            return UnsampledAttrVariable(target as LocalVariable, name, writer);
+        }
+
         private string UnsampledAttrVariable(LocalVariable local, string/*!*/ name, bool writer) {
             if (!JitRuntime.InlineUnsampled || local == null || local.DefinitionLexicalDepth != _scopeDepth || !_refinements.IsEmpty) { return null; }
             RubyClass[] inlinedFor;
@@ -1947,7 +2130,13 @@ namespace IronRuby.Runtime.Jit {
                         using (cls.Context.ClassHierarchyLocker()) {
                             defined = cls.TryGetDefinedMethod(name, out own);
                         }
-                        if (defined && !(own is RubyLibraryMethodInfo)) { return null; }
+                        // a private method (the prelude's Random#left) is no evidence either way: an explicit receiver never
+                        // reaches it; nor is a CLR member (DictionaryEntry#key), whose objects are no Ruby objects. Either
+                        // class's object is met by the read's class check, and deopts (IR_JIT_CHAIN_OBJECTS).
+                        if (defined && !(own is RubyLibraryMethodInfo) &&
+                            !(ChainObjects && (own.IsPrivate || own is RubyMethodGroupInfo || own is RubyFieldInfo || own is RubyEventInfo))) {
+                            return null;
+                        }
                     }
                     continue;
                 }
@@ -1975,7 +2164,7 @@ namespace IronRuby.Runtime.Jit {
                 // A local nothing samples: the variable the writers of the name write (UnsampledAttrVariable). The store
                 // below is the sampled one's: WriteAttr checks the class it meets, and deopts before writing anything.
                 sample = null;
-                variableName = UnsampledAttrVariable(target as LocalVariable, node.Name, true);
+                variableName = UnsampledAttrVariable(target, node.Name, true);
                 if (variableName == null) { throw Bail("attribute assignment " + node.Name + " on an unprofiled receiver"); }
                 NoteUnsampledObject(target as LocalVariable);
             } else {

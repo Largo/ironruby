@@ -1773,10 +1773,6 @@ namespace IronRuby.Runtime {
                 );
             }
 
-            if (instanceOwner != null && scope.RubyContext.IsWarningEnabled("performance")) {
-                WarnOptimizedMethodRedefinition(scope.RubyContext, instanceOwner, body.Name);
-            }
-
             // the method's scope saves the result => singleton module-function uses instance-method
             var method = instanceMethod ?? singletonMethod;
 
@@ -1805,34 +1801,6 @@ namespace IronRuby.Runtime {
             return result;
         }
 
-        // MRI's vm_init_redefined_flag: the core methods its instructions inline, by class.
-        private static readonly Dictionary<string, string[]>/*!*/ _optimizedMethods = new Dictionary<string, string[]> {
-            { "Integer", new[] { "+", "-", "*", "/", "%", "==", "===", "<", "<=", ">", ">=", "[]", "succ", "&", "|" } },
-            { "Float", new[] { "+", "-", "*", "/", "%", "==", "===", "<", "<=", ">", ">=" } },
-            { "String", new[] { "+", "==", "===", "<<", "length", "size", "empty?", "succ", "=~", "freeze", "-@" } },
-            { "Array", new[] { "+", "<<", "[]", "[]=", "length", "size", "empty?", "max", "min", "hash", "pack", "include?" } },
-            { "Hash", new[] { "[]", "[]=", "length", "size", "empty?" } },
-            { "Symbol", new[] { "==", "===" } },
-            { "NilClass", new[] { "===", "nil?" } },
-            { "TrueClass", new[] { "===" } },
-            { "FalseClass", new[] { "===" } },
-            { "Regexp", new[] { "=~" } },
-            { "Proc", new[] { "call" } },
-            { "BasicObject", new[] { "!", "!=" } },
-        };
-
-        /// <summary>
-        /// Warning[:performance]: redefining a core method MRI's interpreter optimises is reported.
-        /// </summary>
-        private static void WarnOptimizedMethodRedefinition(RubyContext/*!*/ context, RubyModule/*!*/ owner, string/*!*/ name) {
-            string[] names;
-            if (owner.IsClass && owner.Name != null && _optimizedMethods.TryGetValue(owner.Name, out names)
-                && Array.IndexOf(names, name) >= 0) {
-                context.ReportCategoryWarning("performance",
-                    String.Format("Redefining '{0}#{1}' disables interpreter and JIT optimizations", owner.Name, name));
-            }
-        }
-
         /// <summary>
         /// The scope a method body is compiled against. Normally the one the `def' was written
         /// in; for a method of a refinement, one that also has the refinement's holder in use, so
@@ -1855,6 +1823,9 @@ namespace IronRuby.Runtime {
 
             // Do not trigger the add-method event just yet, we need to assign the result into closure before executing any user code.
             // If the method being defined is "method_added" itself, we would call that method before the info gets assigned to the closure.
+            // MRI warns about replacing a method its instructions inline before it says the method is redefined (which
+            // WarnMethodRedefinition does too, but not when warnRedefinition is false)
+            owner.WarnIfDisplacingOptimizedMethod(method.DefinitionName, method);
             if (warnRedefinition) {
                 owner.WarnMethodRedefinition(method.DefinitionName, method.Document.FileName, method.SourceSpan.Start.Line);
             }
@@ -1904,7 +1875,7 @@ namespace IronRuby.Runtime {
             owner.WarnIfUndefiningCoreMethod(name);
             bool inMirror = mirror != null && mirror.ResolveMethod(name, VisibilityContext.AllVisible).Found;
             if (!inMirror && !owner.ResolveMethod(name, VisibilityContext.AllVisible).Found) {
-                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateUndefinedMethodError(mirror ?? owner, name));
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateUndefMethodError(mirror ?? owner, name));
             }
             if (inMirror) {
                 mirror.UndefineMethod(name);
@@ -2230,8 +2201,14 @@ namespace IronRuby.Runtime {
             RubyContext context = module.Context;
 
             // Note that the module can be bound to another runtime:
+            object value = null;
             if (module.Id == condition.ModuleId && context.ConstantAccessVersion == condition.Version) {
-                object value = cache.Value;
+                value = cache.Value;
+            } else if (ExpressionQualifiedConstantSiteCache.RecentReadsEnabled) {
+                // another module the site read the constant of at this version (a site that sees a few in turn)
+                value = cache.TryGetRecent(module);
+            }
+            if (value != null) {
                 if (value.GetType() == typeof(WeakReference)) {
                     return ((WeakReference)value).Target;
                 } else if (value.GetType() == typeof(RactorCheckedConstant)) {
@@ -3101,6 +3078,32 @@ namespace IronRuby.Runtime {
             return NormalizeRestKeywords(args, last, hash, ruby2Keywords);
         }
 
+        /// <summary>
+        /// The rest list of a block that passes its arguments on to a method (BlockDispatcher.PassesArgumentsOn): its keywords
+        /// are marked, as a ruby2_keywords block's are, for the splat that passes them on to make them keywords again. That
+        /// splat would make a ruby2_keywords hash that came as a positional argument keywords too, where MRI's symbol proc
+        /// passes it on positional, the hash itself and still marked; so the list - the block's own, made for this call - says
+        /// that its last item is positional (RubyArray.IsLastItemPositional), and the hash, which the caller holds, is left
+        /// as it is.
+        /// </summary>
+        public static RubyArray/*!*/ NormalizePassedOnRestArgument(RubyArray/*!*/ args) {
+            int last = args.Count - 1;
+            if (last < 0) {
+                return args;
+            }
+            var hash = args[last] as Hash;
+            if (hash == null) {
+                return args;
+            }
+            if (hash.IsKeywordArguments) {
+                return NormalizeRestKeywords(args, last, hash, true);
+            }
+            if (hash.IsRuby2KeywordsHash) {
+                args.MarkLastItemPositional();
+            }
+            return args;
+        }
+
         // Out of line, so that the test above - all that a call without keywords runs - stays as small as it was.
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static RubyArray/*!*/ NormalizeRestKeywords(RubyArray/*!*/ args, int last, Hash/*!*/ hash, bool ruby2Keywords) {
@@ -3163,7 +3166,7 @@ namespace IronRuby.Runtime {
             }
 
             var hash = list[last] as Hash;
-            if (hash == null || !hash.IsRuby2KeywordsHash) {
+            if (hash == null || !hash.IsRuby2KeywordsHash || list is RubyArray array && array.IsLastItemPositional) {
                 return list;
             }
 
@@ -3713,26 +3716,41 @@ namespace IronRuby.Runtime {
 
         #region CreateRegex
 
+        // An interpolated regexp (context given) reports Onigmo's warnings about its pattern each time it is made, as MRI's
+        // rb_reg_new_ary does through rb_reg_initialize - once for /o - and those given before what is wrong with it; a
+        // literal's come from the parser.
         private static RubyRegex/*!*/ CreateRegexWorker(
             RubyRegexOptions options, 
             StrongBox<RubyRegex> regexpCache, 
             bool isLiteralWithoutSubstitutions,
-            Func<RubyRegex> createRegex) {
+            Func<RubyRegex> createRegex,
+            RubyContext context = null) {
 
             try {
                 bool once = ((options & RubyRegexOptions.Once) == RubyRegexOptions.Once) || isLiteralWithoutSubstitutions;
                 if (once) {
                     // Note that the user is responsible for thread synchronization
                     if (regexpCache.Value == null) {
-                        regexpCache.Value = CreateFrozen(createRegex, isLiteralWithoutSubstitutions);
+                        var made = CreateFrozen(createRegex, isLiteralWithoutSubstitutions);
+                        if (context != null) {
+                            made.ReportWarnings(context);
+                        }
+                        regexpCache.Value = made;
                     }
                     return regexpCache.Value;
                 } else {
                     // In the future, we can consider caching the last Regexp. For some regexp literals 
                     // with substitution, the substition will be the same most of the time
-                    return CreateFrozen(createRegex, isLiteralWithoutSubstitutions);
+                    var made = CreateFrozen(createRegex, isLiteralWithoutSubstitutions);
+                    if (context != null) {
+                        made.ReportWarnings(context);
+                    }
+                    return made;
                 }
             } catch (RegexpError e) {
+                if (context != null) {
+                    RubyRegex.ReportWarnings(context, e);
+                }
                 if (isLiteralWithoutSubstitutions) {
                     // Ideally, this should be thrown during parsing of the source, even if the 
                     // expression happens to be unreachable at runtime.
@@ -3785,29 +3803,33 @@ namespace IronRuby.Runtime {
         }
         
         [Emitted]
-        public static RubyRegex/*!*/ CreateRegexM(MutableString str1, RubyEncoding/*!*/ encoding, RubyRegexOptions options, StrongBox<RubyRegex> regexpCache) {
+        public static RubyRegex/*!*/ CreateRegexM(MutableString str1, RubyEncoding/*!*/ encoding, RubyRegexOptions options, StrongBox<RubyRegex> regexpCache,
+            RubyContext/*!*/ context) {
             Func<RubyRegex> createRegex = delegate { var fixedEncoding = DynamicRegexEncoding(options, str1); return new RubyRegex(InDynamicRegexEncoding(CreateMutableStringM(str1, encoding), options, fixedEncoding, str1), options); };
-            return CreateRegexWorker(options, regexpCache, false, createRegex);
+            return CreateRegexWorker(options, regexpCache, false, createRegex, context);
         }
 
         [Emitted]
-        public static RubyRegex/*!*/ CreateRegexLM(string/*!*/ str1, MutableString str2, RubyEncoding/*!*/ encoding, RubyRegexOptions options, StrongBox<RubyRegex> regexpCache) {
+        public static RubyRegex/*!*/ CreateRegexLM(string/*!*/ str1, MutableString str2, RubyEncoding/*!*/ encoding, RubyRegexOptions options, StrongBox<RubyRegex> regexpCache,
+            RubyContext/*!*/ context) {
             Func<RubyRegex> createRegex = delegate { var fixedEncoding = DynamicRegexEncoding(options, MutableString.Create(str1, encoding), str2); return new RubyRegex(InDynamicRegexEncoding(CreateMutableStringLM(str1, str2, encoding), options, fixedEncoding,
                 MutableString.Create(str1, encoding), str2), options); };
-            return CreateRegexWorker(options, regexpCache, false, createRegex);
+            return CreateRegexWorker(options, regexpCache, false, createRegex, context);
         }
 
         [Emitted]
-        public static RubyRegex/*!*/ CreateRegexML(MutableString str1, string/*!*/ str2, RubyEncoding/*!*/ encoding, RubyRegexOptions options, StrongBox<RubyRegex> regexpCache) {
+        public static RubyRegex/*!*/ CreateRegexML(MutableString str1, string/*!*/ str2, RubyEncoding/*!*/ encoding, RubyRegexOptions options, StrongBox<RubyRegex> regexpCache,
+            RubyContext/*!*/ context) {
             Func<RubyRegex> createRegex = delegate { var fixedEncoding = DynamicRegexEncoding(options, str1, MutableString.Create(str2, encoding)); return new RubyRegex(InDynamicRegexEncoding(CreateMutableStringML(str1, str2, encoding), options, fixedEncoding,
                 str1, MutableString.Create(str2, encoding)), options); };
-            return CreateRegexWorker(options, regexpCache, false, createRegex);
+            return CreateRegexWorker(options, regexpCache, false, createRegex, context);
         }
 
         [Emitted]
-        public static RubyRegex/*!*/ CreateRegexMM(MutableString str1, MutableString str2, RubyEncoding/*!*/ encoding, RubyRegexOptions options, StrongBox<RubyRegex> regexpCache) {
+        public static RubyRegex/*!*/ CreateRegexMM(MutableString str1, MutableString str2, RubyEncoding/*!*/ encoding, RubyRegexOptions options, StrongBox<RubyRegex> regexpCache,
+            RubyContext/*!*/ context) {
             Func<RubyRegex> createRegex = delegate { var fixedEncoding = DynamicRegexEncoding(options, str1, str2); return new RubyRegex(InDynamicRegexEncoding(CreateMutableStringMM(str1, str2, encoding), options, fixedEncoding, str1, str2), options); };
-            return CreateRegexWorker(options, regexpCache, false, createRegex);
+            return CreateRegexWorker(options, regexpCache, false, createRegex, context);
         }
 
         /// <summary>
@@ -3905,9 +3927,10 @@ namespace IronRuby.Runtime {
         }
 
         [Emitted]
-        public static RubyRegex/*!*/ CreateRegexN(MutableString[]/*!*/ strings, RubyRegexOptions options, StrongBox<RubyRegex> regexpCache) {
+        public static RubyRegex/*!*/ CreateRegexN(MutableString[]/*!*/ strings, RubyRegexOptions options, StrongBox<RubyRegex> regexpCache,
+            RubyContext/*!*/ context) {
             Func<RubyRegex> createRegex = delegate { var fixedEncoding = DynamicRegexEncoding(options, strings); return new RubyRegex(InDynamicRegexEncoding(CreateMutableStringN(strings), options, fixedEncoding, strings), options); };
-            return CreateRegexWorker(options, regexpCache, false, createRegex);
+            return CreateRegexWorker(options, regexpCache, false, createRegex, context);
         }
 
         #endregion
@@ -4128,6 +4151,15 @@ namespace IronRuby.Runtime {
         [Emitted]
         public static RubySymbol/*!*/ CreateSymbolN(MutableString[]/*!*/ strings, RubyScope/*!*/ scope) {
             return CreateInterpolatedSymbol(scope.RubyContext, CreateMutableStringN(strings));
+        }
+
+        /// <summary>
+        /// :"#{...}" with its String made as "#{...}"'s is and the runtime the code was compiled for, which a light frame has
+        /// without a scope (StringConstructor.SymbolFactory, IR_LIGHT_DSYM).
+        /// </summary>
+        [Emitted]
+        public static RubySymbol/*!*/ CreateSymbolOf(MutableString/*!*/ str, RubyContext/*!*/ context) {
+            return CreateInterpolatedSymbol(context, str);
         }
 
         /// <summary>
@@ -5016,6 +5048,9 @@ namespace IronRuby.Runtime {
         // super call condition
         [Emitted]
         public static object GetSuperCallTarget(RubyScope/*!*/ scope, int targetId) {
+            // The super call runs on the current self - a block's under instance_exec or instance_eval, once RequireSuperSelf
+            // has found it an instance of the method's module - as MRI's vm_search_super_method has it: the method's own self
+            // ran the superclass method on another object, and a NoMethodError named it as the receiver.
             object currentSelf = scope.SelfObject;
             while (true) {
                 switch (scope.Kind) {
@@ -5024,7 +5059,7 @@ namespace IronRuby.Runtime {
                             return NeedsUpdate;
                         }
                         RequireSuperSelf(scope, currentSelf, ((RubyMethodScope)scope).DeclaringModule);
-                        return scope.SelfObject;
+                        return currentSelf;
 
                     case ScopeKind.BlockMethod:
                         var method = ((RubyBlockScope)scope).BlockFlowControl.Proc.Method;
@@ -5032,7 +5067,7 @@ namespace IronRuby.Runtime {
                             return NeedsUpdate;
                         }
                         RequireSuperSelf(scope, currentSelf, method.DeclaringModule);
-                        return scope.SelfObject;
+                        return currentSelf;
 
                     case ScopeKind.TopLevel:
                         // This method is only called if there was method or block-method scope in lexical scope chain.
@@ -5061,9 +5096,36 @@ namespace IronRuby.Runtime {
             }
             var context = methodScope.RubyContext;
             if (!context.IsKindOf(currentSelf, declaringModule)) {
+                // a module's method is expected in the class the module was mixed into (MRI: RCLASS_INCLUDER of its iclass)
+                RubyModule expected = declaringModule.IsClass ? declaringModule : FindIncluder(context, methodSelf, declaringModule);
                 throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError(String.Format("self has wrong type to call super in this context: {0} (expected {1})",
-                    context.GetClassDisplayName(currentSelf), context.GetModuleMessageName(declaringModule))));
+                    context.GetClassDisplayName(currentSelf), context.GetModuleMessageName(expected))));
             }
+        }
+
+        /// <summary>
+        /// The class of <paramref name="self"/>'s ancestry that <paramref name="module"/> was mixed into: the nearest class before
+        /// it, or for a prepended module the class after it; the module itself if neither is found.
+        /// </summary>
+        private static RubyModule/*!*/ FindIncluder(RubyContext/*!*/ context, object self, RubyModule/*!*/ module) {
+            RubyModule before = null, after = null;
+            bool found = false;
+            using (context.ClassHierarchyLocker()) {
+                context.GetImmediateClassOf(self).ForEachAncestor(true, ancestor => {
+                    if (ReferenceEquals(ancestor, module)) {
+                        found = true;
+                    } else if (ancestor.IsClass) {
+                        if (!found) {
+                            before = ancestor;
+                        } else {
+                            after = ancestor;
+                            return true;
+                        }
+                    }
+                    return false;
+                });
+            }
+            return found ? (before ?? after ?? module) : module;
         }
 
         // super call condition
@@ -5136,7 +5198,7 @@ namespace IronRuby.Runtime {
 
         [Emitted] // ProtocolConversionAction
         public static string/*!*/ ConvertSymbolToClrString(RubySymbol/*!*/ value) {
-            return value.ToString();
+            return RubySymbol._NameFromSymbol ? value.ToClrName() : value.ToString();
         }
 
         [Emitted] // ProtocolConversionAction

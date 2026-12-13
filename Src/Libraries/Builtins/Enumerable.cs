@@ -576,7 +576,28 @@ namespace IronRuby.Builtins {
 
         #region entries, to_a
 
+        // MRI defines to_a and entries with one C function, and names the frame by the name called: a method of its own for
+        // each name (see SameRubyMethodAttribute)
         [RubyMethod("entries")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        [SameRubyMethod("ToArray")]
+        public static RubyArray/*!*/ ToArrayCalledEntries(CallSiteStorage<EachSite>/*!*/ each, object self) {
+            // not a tail call, which would leave this frame out
+            RubyArray result = ToArray(each, self);
+            GC.KeepAlive(self);
+            return result;
+        }
+
+        [RubyMethod("entries")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        [SameRubyMethod("ToArray")]
+        [ReceivesKeywords]
+        public static RubyArray/*!*/ ToArrayCalledEntries(CallSiteStorage<EachSiteN>/*!*/ each, object self, params object[] args) {
+            RubyArray result = ToArray(each, self, args);
+            GC.KeepAlive(self);
+            return result;
+        }
+
         [RubyMethod("to_a")]
         public static RubyArray/*!*/ ToArray(CallSiteStorage<EachSite>/*!*/ each, object self) {
             RubyArray data = new RubyArray();
@@ -589,7 +610,6 @@ namespace IronRuby.Builtins {
             return data;
         }
 
-        [RubyMethod("entries")]
         [RubyMethod("to_a")]
         [ReceivesKeywords]
         public static RubyArray/*!*/ ToArray(CallSiteStorage<EachSiteN>/*!*/ each, object self, params object[] args) {
@@ -609,27 +629,53 @@ namespace IronRuby.Builtins {
 
         // a method per name to have a frame of its own (see IListOps.Map)
         [RubyMethod("select")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object Select(CallSiteStorage<EachSite>/*!*/ each, BlockParam predicate, object self) {
-            return (predicate != null) ? FilterImpl(each, predicate, self, true) : new Enumerator(self, "select");
+            if (predicate == null) {
+                return new Enumerator(self, "select");
+            }
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object result = FilterImpl(each, predicate, self, true);
+            GC.KeepAlive(predicate);
+            return result;
         }
 
         [RubyMethod("filter")]
         [MethodImpl(MethodImplOptions.NoInlining)]
         [SameRubyMethod("Select")]
         public static object Filter(CallSiteStorage<EachSite>/*!*/ each, BlockParam predicate, object self) {
-            return (predicate != null) ? FilterImpl(each, predicate, self, true) : new Enumerator(self, "filter");
+            if (predicate == null) {
+                return new Enumerator(self, "filter");
+            }
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object result = FilterImpl(each, predicate, self, true);
+            GC.KeepAlive(predicate);
+            return result;
         }
 
         [RubyMethod("find_all")]
         [MethodImpl(MethodImplOptions.NoInlining)]
         [SameRubyMethod("Select")]
         public static object FindAll(CallSiteStorage<EachSite>/*!*/ each, BlockParam predicate, object self) {
-            return (predicate != null) ? FilterImpl(each, predicate, self, true) : new Enumerator(self, "find_all");
+            if (predicate == null) {
+                return new Enumerator(self, "find_all");
+            }
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object result = FilterImpl(each, predicate, self, true);
+            GC.KeepAlive(predicate);
+            return result;
         }
 
         [RubyMethod("reject")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object Reject(CallSiteStorage<EachSite>/*!*/ each, BlockParam predicate, object self) {
-            return (predicate != null) ? FilterImpl(each, predicate, self, false) : new Enumerator(self, "reject");
+            if (predicate == null) {
+                return new Enumerator(self, "reject");
+            }
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object result = FilterImpl(each, predicate, self, false);
+            GC.KeepAlive(predicate);
+            return result;
         }
 
         private static object FilterImpl(CallSiteStorage<EachSite>/*!*/ each, BlockParam/*!*/ predicate, object self, bool acceptingValue) {
@@ -667,10 +713,14 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("grep_v")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object GrepV(CallSiteStorage<EachSite>/*!*/ each, BinaryOpStorage/*!*/ caseEquals,
             ConversionStorage<MutableString>/*!*/ stringTryCast, RubyScope/*!*/ scope,
             BlockParam action, object self, object pattern) {
-            return Grep(each, caseEquals, stringTryCast, scope, action, self, pattern, false);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = Grep(each, caseEquals, stringTryCast, scope, action, self, pattern, false);
+            GC.KeepAlive(each);
+            return kept;
         }
 
         private static object Grep(CallSiteStorage<EachSite>/*!*/ each, BinaryOpStorage/*!*/ caseEquals,
@@ -841,12 +891,18 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("max")]
         public static object GetMaximum(CallSiteStorage<EachSite>/*!*/ each, ComparisonStorage/*!*/ comparisonStorage, BlockParam comparer, object self) {
-            return GetExtreme(each, comparisonStorage, comparer, self, +1);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = GetExtreme(each, comparisonStorage, comparer, self, +1);
+            GC.KeepAlive(each);
+            return kept;
         }
 
         [RubyMethod("min")]
         public static object GetMinimum(CallSiteStorage<EachSite>/*!*/ each, ComparisonStorage/*!*/ comparisonStorage, BlockParam comparer, object self) {
-            return GetExtreme(each, comparisonStorage, comparer, self, -1);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = GetExtreme(each, comparisonStorage, comparer, self, -1);
+            GC.KeepAlive(each);
+            return kept;
         }
 
         private static object GetExtreme(CallSiteStorage<EachSite>/*!*/ each, ComparisonStorage/*!*/ comparisonStorage, BlockParam comparer, object self, int comparisonValue) {
@@ -1029,8 +1085,12 @@ namespace IronRuby.Builtins {
         #region sort, sort_by
 
         [RubyMethod("sort")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object Sort(CallSiteStorage<EachSite>/*!*/ each, ComparisonStorage/*!*/ comparisonStorage, BlockParam keySelector, object self) {
-            return ArrayOps.SortInPlace(comparisonStorage, keySelector, ToArray(each, self));
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = ArrayOps.SortInPlace(comparisonStorage, keySelector, ToArray(each, self));
+            GC.KeepAlive(each);
+            return kept;
         }
 
         [RubyMethod("sort_by")]

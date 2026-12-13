@@ -337,6 +337,12 @@ namespace IronRuby.Runtime.Calls {
                     return LibraryDispatcher.TryCreateRubyCall(this, delegateType, Signature, method.Info, targetClass, target, clrTest, version, args,
                         name: _methodName);
                 }
+                // Class#new of a plain Ruby class too, as at a site with a scope (below): its construction reads no scope either. Without
+                // it a light site's `Class.new { ... }.new' built and compiled a rule for every class (~145,000 instructions apiece).
+                var lightConstructor = method.Info as RubyCustomMethodInfo;
+                if (_LightConstruction && lightConstructor != null && lightConstructor.IsInstanceConstructor && target is RubyClass && !passesKeywords) {
+                    return LibraryDispatcher.TryCreateConstruction(this, delegateType, Signature, (RubyClass)target, targetClass, version, args);
+                }
                 var lightLibraryMethod = method.Info as RubyLibraryMethodInfo;
                 return (lightLibraryMethod != null && !TracePoint.CCallTracing && !DispatchIntrinsics.IsSend(lightLibraryMethod)) ?
                     LibraryDispatcher.TryCreate(this, delegateType, Signature, lightLibraryMethod, targetClass, target, clrTest, version, args) :
@@ -417,6 +423,9 @@ namespace IronRuby.Runtime.Calls {
 
         // IR_SHARED_SHAPES=0: one shared rule per method, receiver type and delegate type; a call it does not match gets a rule of its own.
         private static readonly bool _ShareShapes = Environment.GetEnvironmentVariable("IR_SHARED_SHAPES") != "0";
+
+        // IR_LIGHT_CONSTRUCTION=0: Class#new at a light site gets a rule, as before (see BindPrecompiled).
+        private static readonly bool _LightConstruction = Environment.GetEnvironmentVariable("IR_LIGHT_CONSTRUCTION") != "0";
 
         private const RubyCallFlags SharableCallFlags = RubyCallFlags.HasScope | RubyCallFlags.HasSplattedArgument | RubyCallFlags.HasRhsArgument |
             RubyCallFlags.HasBlock | RubyCallFlags.HasImplicitSelf | RubyCallFlags.IsVariableCall | RubyCallFlags.HasSourceBlock |
@@ -1269,25 +1278,49 @@ namespace IronRuby.Runtime.Calls {
 
                     // method_missing is defined in Kernel:
                     if (defaultFallback && args.Signature.IsVariableCall) {
-                        metaBuilder.SetError(Methods.MakeUndefinedLocalOrMethodError.OpCall(
+                        metaBuilder.SetError(TraceDefaultMethodMissing(args, Methods.MakeUndefinedLocalOrMethodError.OpCall(
                             args.MetaContext.Expression,
                             AstUtils.Convert(args.MetaScope.Expression, typeof(RubyScope)),
                             AstUtils.Convert(args.TargetExpression, typeof(object)),
                             Ast.Constant(methodName)
-                        ));
+                        )));
                         return true;
                     }
                     if (defaultFallback) {
-                        metaBuilder.SetError(WithCallArguments(Methods.MakeMissingMethodError.OpCall(
+                        metaBuilder.SetError(TraceDefaultMethodMissing(args, WithCallArguments(Methods.MakeMissingMethodError.OpCall(
                             args.MetaContext.Expression,
                             AstUtils.Convert(args.TargetExpression, typeof(object)),
                             Ast.Constant(methodName)
-                        ), args));
+                        ), args)));
                         return true;
                     }
                     return false;
             }
             throw Assert.Unreachable;
+        }
+
+        /// <summary>
+        /// The error of a call no method answers, made where MRI calls BasicObject#method_missing, a C function: while c_call is
+        /// traced (rules are rebound when that changes, see RubyLibraryMethodInfo.AddCallTracing) its :c_call comes before the
+        /// error is made and its :c_return, with nil, after, as MRI reports them around raising the error.
+        /// </summary>
+        private static Expression/*!*/ TraceDefaultMethodMissing(CallArguments/*!*/ args, Expression/*!*/ error) {
+            RubyMemberInfo methodMissing;
+            if (!TracePoint.CCallTracing || (methodMissing = args.RubyContext.BasicObjectClass.GetMethod(Symbols.MethodMissing)) == null) {
+                return error;
+            }
+
+            Expression scope = AstUtils.Convert(args.MetaScope.Expression, typeof(RubyScope));
+            Expression target = AstUtils.Convert(args.TargetExpression, typeof(object));
+            Expression method = AstUtils.Constant(methodMissing, typeof(RubyMemberInfo));
+            Expression methodName = AstUtils.Constant(Symbols.MethodMissing);
+            var result = Ast.Variable(error.Type, "#error");
+            return Ast.Block(new[] { result },
+                Methods.TraceLibraryCall.OpCall(scope, target, method, methodName),
+                Ast.Assign(result, error),
+                Methods.TraceLibraryReturn.OpCall(scope, target, method, methodName, AstUtils.Constant(null)),
+                result
+            );
         }
 
         // Returns true if the call was bound (with success or failure), false if fallback should be performed.

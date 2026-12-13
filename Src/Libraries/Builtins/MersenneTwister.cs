@@ -212,6 +212,27 @@ namespace IronRuby.Builtins {
             return Protocols.Normalize(result);
         }
 
+        /// <summary>
+        /// LimitedRand of a limit that is an Int32 (Random#rand(n) for n up to 2**31): the one word limited_rand
+        /// draws for a limit below 2**32 - the mask, the draw and the retry FillLimited makes when len is 1 - without
+        /// the BigInteger, its bytes and the two arrays, which with the interop conversion to BigInteger were most of
+        /// the 400 ns a Random#rand(4) took (perf/rand).
+        /// </summary>
+        public int LimitedRand(int limit) {
+            if (limit <= 0) {
+                return 0;
+            }
+            uint lim = (uint)limit;
+            uint mask = MakeMask(lim);
+            uint r;
+            lock (_lock) {
+                do {
+                    r = Draw() & mask;
+                } while (lim < r);
+            }
+            return (int)r;
+        }
+
         /// <summary>limited_rand's drawing loop; the caller holds _lock.</summary>
         private void FillLimited(uint[]/*!*/ lim, uint[]/*!*/ rnd, int len) {
         retry:

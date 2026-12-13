@@ -123,7 +123,8 @@ namespace IronRuby.Runtime.Calls {
                     return true;
                 }
 
-                target = targetScope.SelfObject;
+                // the current self, which RubyOps.GetSuperCallTarget returns (the block's, in an instance_exec'd block)
+                target = scope.SelfObject;
                 var targetExpression = metaBuilder.GetTemporary(typeof(object), "#super-self");
                 var assignTarget = Ast.Assign(
                     targetExpression,

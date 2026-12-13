@@ -46,7 +46,7 @@ namespace IronRuby.Builtins {
     /// <see cref="RubyOps.CreateRfcForMethod"/> and <see cref="RubyOps.CreateBfcForLibraryMethod"/>)
     /// instead of a separate RuntimeFlowControl object allocated for every such call.
     /// </remarks>
-    public partial class Proc : RuntimeFlowControl, IDuplicable {
+    public partial class Proc : RuntimeFlowControl, IDuplicable, IRubyObjectState {
         // Self object captured by the block definition, if any.
         // Although we could load self from scope in Ruby defined blocks, we cannot do so when we don't have a scope.
         // (not readonly: a Proc parked with its method scope is made again for the next call's self, RubyOps.InstantiateReusableBlock)
@@ -56,6 +56,30 @@ namespace IronRuby.Builtins {
         private readonly RubyScope/*!*/ _scope;
 
         private readonly BlockDispatcher/*!*/ _dispatcher;
+
+        // Frozen (Kernel#freeze) and shareable (Ractor.make_shareable, Ractor.shareable_proc) - kept here, as a String or an Array
+        // keeps its frozen flag (IRubyObjectState): a Proc is not an IRubyObject, and both went to weak tables keyed by the object,
+        // RubyContext's instance data and Shareability's, a dependent GC handle each. OpenStruct makes its readers and writers with
+        // Ractor.shareable_proc: twelve of them for an OpenStruct of three members. A Ruby subclass's instances (Proc.Subclass)
+        // keep the frozen flag in their own instance data, as every IRubyObject does.
+        private int _stateFlags;
+        private const int FrozenStateFlag = 1, ShareableStateFlag = 2;
+
+        public bool IsFrozen {
+            get { return (System.Threading.Volatile.Read(ref _stateFlags) & FrozenStateFlag) != 0; }
+        }
+
+        public void Freeze() {
+            System.Threading.Interlocked.Or(ref _stateFlags, FrozenStateFlag);
+        }
+
+        public bool IsMarkedShareable {
+            get { return (System.Threading.Volatile.Read(ref _stateFlags) & ShareableStateFlag) != 0; }
+        }
+
+        public void MarkShareable() {
+            System.Threading.Interlocked.Or(ref _stateFlags, ShareableStateFlag);
+        }
 
         // TODO: can we remove _kind and use _method and Converter fields intead?
         // The ProcKind in the low bits, and SelfConverterFlag.
@@ -505,6 +529,13 @@ namespace IronRuby.Builtins {
             var resultVariable = metaBuilder.GetTemporary(typeof(object), "#result");
             ParameterExpression unwinder;
 
+            // A splat from a ruby2_keywords method (or a symbol proc) ends with its keywords as a marked Hash, which are
+            // keywords again for the method a define_method block makes, as for a def (RubyCallFlags.HasRuby2KeywordsSplat).
+            var splatted = args.GetSplattedArgumentExpression();
+            if (splatted != null && args.Signature.HasRuby2KeywordsSplat) {
+                splatted = Methods.SplatRuby2Keywords.OpCall(AstUtils.Convert(splatted, typeof(System.Collections.IList)));
+            }
+
             metaBuilder.Result = Ast.Block(
                 Ast.Assign(bfcVariable, Methods.CreateBfcForProcCall.OpCall(AstUtils.Convert(procExpression, typeof(Proc)))),
                 AstUtils.Try(
@@ -512,7 +543,7 @@ namespace IronRuby.Builtins {
                         AstFactory.YieldExpression(
                             args.RubyContext,
                             args.GetSimpleArgumentExpressions(),
-                            args.GetSplattedArgumentExpression(),
+                            splatted,
                             args.GetRhsArgumentExpression(),
                             args.GetBlockExpression(),
                             bfcVariable,
@@ -713,6 +744,9 @@ namespace IronRuby.Builtins {
         /// end
         /// </code>
         /// </summary>
+        // IR_SYMBOL_PROC_SITES=0: a Proc made by Symbol#to_proc calls the method through a splat for any number of arguments, as before
+        private static readonly bool SymbolProcSitesEnabled = Environment.GetEnvironmentVariable("IR_SYMBOL_PROC_SITES") != "0";
+
         public static Proc/*!*/ CreateMethodInvoker(RubyScope/*!*/ scope, string/*!*/ methodName) {
             ContractUtils.RequiresNotNull(scope, "scope");
 
@@ -738,20 +772,34 @@ namespace IronRuby.Builtins {
                     throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("no receiver given"));
                 }
                 object target = unsplat[0];
+                if (unsplat.Count == 1 && !unsplat.IsLastItemPositional && target is Hash keywords && keywords.IsRuby2KeywordsHash) {
+                    // the keywords the proc was called with, and no other argument: the receiver, which takes them as a plain
+                    // Hash, as MRI's symbol proc hands its keyword hash on (BlockDispatcherSymbol does the same). The rest list
+                    // holds a marked copy of its own (RubyOps.NormalizePassedOnRestArgument); a ruby2_keywords hash given as a
+                    // positional argument is the caller's (IsLastItemPositional), and stays marked.
+                    keywords.IsRuby2KeywordsHash = false;
+                }
                 unsplat.RemoveAt(0);
                 return site.Target(site, scope, target, procArg, unsplat);
             });
 
-            var procDispatcher = new BlockDispatcherUnsplatProcN(0,
-                BlockDispatcher.MakeAttributes(
-                    BlockSignatureAttributes.HasUnsplatParameter | BlockSignatureAttributes.HasProcParameter, -1),
-                null, 0
-            );
-
+            var attributes = BlockDispatcher.MakeAttributes(
+                BlockSignatureAttributes.HasUnsplatParameter | BlockSignatureAttributes.HasProcParameter, -1);
+            BlockDispatcher procDispatcher = new BlockDispatcherUnsplatProcN(0, attributes, null, 0);
             procDispatcher.SetMethod(block);
             procDispatcher.ParameterSignature = SymbolProcSignature;
             // keywords given to the proc are the method's: the rest list keeps them marked, and the splat passes them on
             procDispatcher.Ruby2Keywords = true;
+            // and a ruby2_keywords hash given as a positional argument stays one, as MRI's C function passes it
+            procDispatcher.PassesArgumentsOn = true;
+            // calls with one to three arguments go to sites of their own, with no argument array (BlockDispatcherSymbol); the
+            // others to the dispatcher above, which keeps its own settings
+            if (SymbolProcSitesEnabled) {
+                procDispatcher = new BlockDispatcherSymbol(procDispatcher, methodName, scope, attributes);
+                procDispatcher.ParameterSignature = SymbolProcSignature;
+                procDispatcher.Ruby2Keywords = true;
+                procDispatcher.PassesArgumentsOn = true;
+            }
 
             // MRI's symbol proc is a lambda: it reports #lambda? true, arity -2 and
             // [[:req], [:rest]] for #parameters
@@ -778,6 +826,18 @@ namespace IronRuby.Builtins {
             // keywords they were called with on (RB_PASS_CALLED_KEYWORDS).
             result.Dispatcher.Ruby2Keywords = true;
             return result;
+        }
+
+        /// <summary>
+        /// Whether a Ruby block is behind the proc, as behind MRI's block_type_iseq: not for a symbol proc, a proc made in C#
+        /// (curry, composition) or one made by Method#to_proc. Every compiled block has a parameter signature.
+        /// </summary>
+        public bool IsDefinedInRuby {
+            get {
+                var signature = Dispatcher.ParameterSignature;
+                return signature != null && !Dispatcher.WrapsMethod && SymbolName == null &&
+                    !ReferenceEquals(signature, NativeProcSignature) && !ReferenceEquals(signature, SymbolProcSignature);
+            }
         }
 
         private static readonly RubyParameterSignature/*!*/ NativeProcSignature = new RubyParameterSignature(

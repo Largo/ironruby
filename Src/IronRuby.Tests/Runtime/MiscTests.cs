@@ -540,6 +540,38 @@ puts 2.1560
 ");
         }
 
+        /// <summary>
+        /// A Float literal, or an Integer literal that fits in 64 bits, is one object at every evaluation (one box, made when
+        /// it was parsed: Literal.TransformReadCore), as CRuby's flonums, fixnums and literal Floats are; the values it gives
+        /// as an argument, a local, an element or a key, and what is computed from them, are the literal's.
+        /// </summary>
+        public void NumericLiterals2() {
+            TestOutput(@"
+def lits = [0.01, 1.0e-320, 5000, 10000000000, -7, -0.0]
+def take(v) = v
+a = lits
+b = lits
+p a.zip(b).map { |x, y| x.equal?(y) && x.object_id == y.object_id }
+x = 0.5
+3.times { x += 0.5 }
+p [x, 0.5, lits]
+p [take(0.01).equal?(take(0.01)), take(1.0e-320) + 1.0e-320, take(10000000000) * 3, 1.0 / take(-0.0)]
+s = 0.0
+i = 0
+while i < 1000; s += take(0.01); i += 1; end
+p s
+h = {}
+2.times { |j| h[0.25] = j; h[10000000000] = j }
+p h
+", @"
+[true, true, true, true, true, true]
+[2.0, 0.5, [0.01, 1.0e-320, 5000, 10000000000, -7, -0.0]]
+[true, 2.0e-320, 30000000000, -Infinity]
+9.999999999999831
+{0.25 => 1, 10000000000 => 1}
+");
+        }
+
         public void NumericOps1() {
             // Overflow tests. What overflows an Int32 is now an Int64, not a BigInteger - only a
             // value too wide for a long reaches BigInteger.
@@ -1987,6 +2019,1427 @@ true
         }
 
         /// <summary>
+        /// JSON.parse read a BINARY String's bytes as Latin-1, so the UTF-8 body Net::HTTP hands over
+        /// for an API response came out double-encoded. The json gem reads BINARY as UTF-8.
+        /// </summary>
+        public void Json_ParseBinaryAsUtf8_1() {
+            TestOutput(@"
+load_assembly 'IronRuby.Libraries', 'IronRuby.StandardLibrary.Json'
+
+# '[""Z\u00fc""]' as a socket hands it over: UTF-8 bytes in a BINARY String
+doc = [91, 34, 90, 195, 188, 34, 93].pack('C*')
+s = JSON.parse(doc)[0]
+p s.encoding == Encoding::UTF_8, s.unpack('C*'), s.length
+# the argument is left as it was
+p doc.encoding == Encoding::BINARY, doc.unpack('C*').length
+# a key, and JSON.load
+p JSON.parse([123, 34, 195, 188, 34, 58, 49, 125].pack('C*')).keys[0].unpack('C*')
+p JSON.load(doc)[0].unpack('C*')
+# bytes that are not UTF-8 come through as they are
+p JSON.parse([91, 34, 97, 255, 98, 34, 93].pack('C*'))[0].unpack('C*')
+", @"
+true
+[90, 195, 188]
+2
+true
+7
+[195, 188]
+[90, 195, 188]
+[97, 255, 98]
+");
+        }
+
+        /// <summary>
+        /// What JSON.parse rejects and how it says so are the json gem's (2.18.3, the one CRuby 4.0
+        /// ships): the message, the line and the column of each ParserError, counted the gem's way.
+        /// The parser had messages of its own ("unexpected token at 'x'"), no line or column, read
+        /// "01", "1.", ".5" and "+1" as numbers and half a surrogate pair as a character, and parsed
+        /// a US-ASCII source with a byte that is not ASCII where String#encode raises.
+        /// </summary>
+        public void Json_ParserErrors1() {
+            TestOutput(@"
+load_assembly 'IronRuby.Libraries', 'IronRuby.StandardLibrary.Json'
+
+def err(doc, opts = nil)
+  p JSON.parse(doc, opts)
+rescue JSON::ParserError => e
+  p [e.class, e.message, e.line, e.column]
+end
+
+# what is expected, what was found, and where
+['', '[', '[1', '[1,]', '[1 2]', '{', '{""a"" 1}', '{""a"":1', '{""a"":1,}', '{""a"":1 ""b"":2}', '{a:1}',
+ 'nul', 'null x', '[tru]', 'NaN', '-Infinity', ""'a'"", '[1]]'].each { |doc| err(doc) }
+
+# numbers are JSON's: no leading zero or plus sign, a digit on each side of the point and in the exponent
+['01', '-01', '1.', '.5', '+1', '-', '1e', '1e+', '[1.e5]', '0x10', '-0', '0.5e1', '1E-2'].each { |doc| err(doc) }
+
+# strings
+['""abc', '""a\qb""', '""\u12""', '""abc\uzzzz""', '""\uD800""', '""\uD800\u0041""', '""\uD800x""', '""\uDC00""', '""\uD83D\uDE00""', '""a\u00e9\n\/""'].each do |doc|
+  r = begin; JSON.parse(doc); rescue JSON::ParserError => e; e; end
+  p r.is_a?(String) ? r.unpack('C*') : [r.message, r.line, r.column]
+end
+err('[""a' + 9.chr + 'b""]')
+err('[""a\\' + 9.chr + 'b""]', :allow_control_characters => true)
+
+# the line is counted from 1 but not past the first newline; the column is in bytes
+err(""[\n  1,\n  x\n]"")
+err(""[1,\n\n   @]"")
+err(""[1,\n"")
+# a multibyte character at the end of what is quoted is dropped: '[' + u-umlaut, '[x' + u-umlaut
+err([91, 195, 188].pack('C*'))
+err([91, 120, 195, 188].pack('C*'))
+err('[' + 'x' * 40)
+
+# comments are whitespace
+err(""/* a */ [1, // b\n 2] // c"")
+err('[1, /* c')
+err('[1] /')
+
+# a NUL ends the document
+err('[1' + 0.chr + ']')
+
+# options
+err('[NaN, -Infinity]', :allow_nan => true)
+err('[1,]', :allow_trailing_comma => true)
+err('{""a"":1,}', :allow_trailing_comma => true)
+err('[[[1]]]', :max_nesting => 2)
+p JSON::ParserError.new('x').line
+
+# a source that is neither UTF-8 nor BINARY is converted, and must be valid
+p JSON.parse('[""a"", 1]'.encode('UTF-16LE'))
+p JSON.parse([91, 34, 252, 34, 93].pack('C*').force_encoding('ISO-8859-1'))[0].unpack('C*')
+begin
+  JSON.parse([91, 34, 255, 34, 93].pack('C*').force_encoding('US-ASCII'))
+rescue EncodingError => e
+  p e.class, e.message
+end
+", @"
+[JSON::ParserError, ""unexpected end of input at line 1 column 1"", 1, 1]
+[JSON::ParserError, ""unexpected end of input at line 1 column 2"", 1, 2]
+[JSON::ParserError, ""expected ',' or ']' after array value at line 1 column 3"", 1, 3]
+[JSON::ParserError, ""unexpected character: ']' at line 1 column 4"", 1, 4]
+[JSON::ParserError, ""expected ',' or ']' after array value at line 1 column 4"", 1, 4]
+[JSON::ParserError, ""expected object key, got EOF at line 1 column 2"", 1, 2]
+[JSON::ParserError, ""expected ':' after object key at line 1 column 6"", 1, 6]
+[JSON::ParserError, ""expected ',' or '}' after object value, got: EOF at line 1 column 7"", 1, 7]
+[JSON::ParserError, ""expected object key, got: '}' at line 1 column 8"", 1, 8]
+[JSON::ParserError, ""expected ',' or '}' after object value, got: '\""b\"":2}' at line 1 column 8"", 1, 8]
+[JSON::ParserError, ""expected object key, got 'a:1}' at line 1 column 2"", 1, 2]
+[JSON::ParserError, ""unexpected token 'nul' at line 1 column 1"", 1, 1]
+[JSON::ParserError, ""unexpected token at end of stream 'x' at line 1 column 6"", 1, 6]
+[JSON::ParserError, ""unexpected token 'tru]' at line 1 column 2"", 1, 2]
+[JSON::ParserError, ""unexpected token 'NaN' at line 1 column 1"", 1, 1]
+[JSON::ParserError, ""unexpected token '-Infinity' at line 1 column 1"", 1, 1]
+[JSON::ParserError, ""unexpected character: ''a'' at line 1 column 1"", 1, 1]
+[JSON::ParserError, ""unexpected token at end of stream ']' at line 1 column 4"", 1, 4]
+[JSON::ParserError, ""invalid number: '01' at line 1 column 1"", 1, 1]
+[JSON::ParserError, ""invalid number: '-01' at line 1 column 1"", 1, 1]
+[JSON::ParserError, ""invalid number: '1.' at line 1 column 1"", 1, 1]
+[JSON::ParserError, ""unexpected character: '.5' at line 1 column 1"", 1, 1]
+[JSON::ParserError, ""unexpected character: '+1' at line 1 column 1"", 1, 1]
+[JSON::ParserError, ""invalid number: '-' at line 1 column 1"", 1, 1]
+[JSON::ParserError, ""invalid number: '1e' at line 1 column 1"", 1, 1]
+[JSON::ParserError, ""invalid number: '1e+' at line 1 column 1"", 1, 1]
+[JSON::ParserError, ""invalid number: '1.e5]' at line 1 column 2"", 1, 2]
+[JSON::ParserError, ""unexpected token at end of stream 'x10' at line 1 column 2"", 1, 2]
+0
+5.0
+0.01
+[""unexpected end of input, expected closing \"" at line 1 column 5"", 1, 5]
+[""invalid escape character in string: '\\qb\""' at line 1 column 3"", 1, 3]
+[""incomplete unicode character escape sequence at '\\u12\""' at line 1 column 2"", 1, 2]
+[""incomplete unicode character escape sequence at '\\uzzzz\""' at line 1 column 5"", 1, 5]
+[""incomplete surrogate pair at '\\uD800\""' at line 1 column 2"", 1, 2]
+[""invalid surrogate pair at '\\uD800\\u0041\""' at line 1 column 2"", 1, 2]
+[""incomplete surrogate pair at '\\uD800x\""' at line 1 column 2"", 1, 2]
+[237, 176, 128]
+[240, 159, 152, 128]
+[97, 195, 169, 10, 47]
+[JSON::ParserError, ""invalid ASCII control character in string: \tb\""] at line 1 column 4"", 1, 4]
+[JSON::ParserError, ""invalid escape character in string: '\\' at line 1 column 4"", 1, 4]
+[JSON::ParserError, ""unexpected character: 'x' at line 2 column 3"", 2, 3]
+[JSON::ParserError, ""unexpected character: '@]' at line 2 column 4"", 2, 4]
+[JSON::ParserError, ""unexpected end of input at line 1 column 1"", 1, 1]
+[JSON::ParserError, ""unexpected character: '' at line 1 column 2"", 1, 2]
+[JSON::ParserError, ""unexpected character: 'x' at line 1 column 2"", 1, 2]
+[JSON::ParserError, ""unexpected character: 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx' at line 1 column 2"", 1, 2]
+[1, 2]
+[JSON::ParserError, ""unterminated comment, expected closing '*/' at line 1 column 5"", 1, 5]
+[JSON::ParserError, ""unexpected token '/' at line 1 column 5"", 1, 5]
+[JSON::ParserError, ""expected ',' or ']' after array value at line 1 column 3"", 1, 3]
+[NaN, -Infinity]
+[1]
+{""a"" => 1}
+[JSON::NestingError, ""nesting of 3 is too deep"", nil, nil]
+nil
+[""a"", 1]
+[195, 188]
+Encoding::InvalidByteSequenceError
+""\""\\xFF\"" on US-ASCII""
+");
+        }
+
+        /// <summary>
+        /// JSON.parse converts a source that is neither UTF-8 nor BINARY with String#encode and makes
+        /// what that answers a String with to_str, as the json gem's StringValue does. It cast the answer to
+        /// a String in C#, so an encode answering an object with to_str was an InvalidCastException.
+        /// The gem converts twice, so a String that encode answers in another encoding is converted again.
+        /// </summary>
+        public void Json_ParseEncodeResult1() {
+            TestOutput(@"
+load_assembly 'IronRuby.Libraries', 'IronRuby.StandardLibrary.Json'
+
+# what String#encode answers is made a String with to_str
+s = '[1]'.encode('UTF-16LE')
+def s.encode(*) = Class.new { def to_str = '[2]' }.new
+p JSON.parse(s)
+s = '[1]'.encode('UTF-16LE')
+def s.encode(*) = 5
+begin
+  JSON.parse(s)
+rescue TypeError => e
+  p e.class, e.message
+end
+# the gem converts twice, so what an encode of the source's own answers is converted again
+s = '[0]'.encode('UTF-16LE')
+def s.encode(*) = '[1]'.encode('UTF-16LE')
+p JSON.parse(s)
+s = '[0]'.encode('UTF-16LE')
+def s.encode(*) = '[1]'.b
+p JSON.parse(s)
+s = '[0]'.encode('UTF-16LE')
+o = Class.new { def to_str = '[2]'.encode('UTF-16LE') }.new
+s.define_singleton_method(:encode) { |*| o }
+p JSON.parse(s)
+", @"
+[2]
+TypeError
+""no implicit conversion of Integer into String""
+[1]
+[1]
+[2]
+");
+        }
+
+        /// <summary>
+        /// JSON::ParserError#line and #column are the @line and @column the parser sets, as the json
+        /// gem's parse_error_new sets them, so a dup or clone of the error has them too. They were CLR
+        /// properties, which a copy of the exception lost.
+        /// </summary>
+        public void Json_ParserErrorCopy1() {
+            TestOutput(@"
+load_assembly 'IronRuby.Libraries', 'IronRuby.StandardLibrary.Json'
+
+begin
+  JSON.parse(""[1,\n  x]"")
+rescue JSON::ParserError => e
+end
+p [e.line, e.column]
+p [e.dup.line, e.dup.column], [e.clone.line, e.clone.column]
+p e.instance_variables
+e2 = JSON::ParserError.new('x')
+p e2.instance_variables, e2.dup.line
+begin
+  JSON.parse('[[[1]]]', :max_nesting => 2)
+rescue JSON::NestingError => n
+  p n.message, n.line, n.column
+end
+", @"
+[1, 3]
+[1, 3]
+[1, 3]
+[:@line, :@column]
+[]
+nil
+""nesting of 3 is too deep""
+nil
+nil
+");
+        }
+
+        /// <summary>
+        /// JSON.parse(source, allow_duplicate_key: false) raises for an object that names a key twice,
+        /// as the json gem's json_decode_object does: when the object closes, at its opening brace, with the
+        /// first repeated key as decoded. The option was ignored and the last value won.
+        /// </summary>
+        public void Json_DuplicateKey1() {
+            TestOutput(@"
+load_assembly 'IronRuby.Libraries', 'IronRuby.StandardLibrary.Json'
+
+def err(doc, opts = nil)
+  p JSON.parse(doc, opts)
+rescue JSON::ParserError => e
+  p [e.message, e.line, e.column]
+end
+
+# allow_duplicate_key: false raises at the object's opening brace once it closes; keys are compared decoded
+err('{""a"":1,""a"":2}', :allow_duplicate_key => false)
+err(%Q([1,\n {""x"":1, ""a"":1, ""b"":2, ""a"":3, ""b"":4}]), :allow_duplicate_key => false)
+err('{""%s"":1,""%s"":2}', :allow_duplicate_key => false)
+err('{""a"":1,""a"":2}', :allow_duplicate_key => false, :symbolize_names => true)
+err('{""x"":{""b"":1,""b"":2},""x"":3}', :allow_duplicate_key => false)
+err('{""a"":1,""a"":2,}', :allow_duplicate_key => false, :allow_trailing_comma => true)
+err('{""a"":1,""a"":2}', :allow_duplicate_key => nil)
+# an error in a later member comes first
+err('{""a"":1,""a"":2,""b"":}', :allow_duplicate_key => false)
+# allowed, or not said: the last value wins
+err('{""a"":1,""a"":2}', :allow_duplicate_key => true)
+err('{""a"":1,""b"":2}', :allow_duplicate_key => false)
+", @"
+[""duplicate key \""a\"" at line 1 column 1"", 1, 1]
+[""duplicate key \""a\"" at line 1 column 2"", 1, 2]
+[""duplicate key \""%s\"" at line 1 column 1"", 1, 1]
+[""duplicate key \""a\"" at line 1 column 1"", 1, 1]
+[""duplicate key \""b\"" at line 1 column 6"", 1, 6]
+[""duplicate key \""a\"" at line 1 column 1"", 1, 1]
+[""duplicate key \""a\"" at line 1 column 1"", 1, 1]
+[""unexpected character: '}' at line 1 column 18"", 1, 18]
+{""a"" => 2}
+{""a"" => 1, ""b"" => 2}
+");
+        }
+
+        /// <summary>
+        /// Without allow_duplicate_key, an object that names a key twice keeps the last value and calls
+        /// JSON.deprecation_warning, as the json gem's parser does: a warning in the deprecated category,
+        /// at the object's opening brace and attributed to the first caller outside json. It was silent.
+        /// </summary>
+        public void Json_DuplicateKeyWarning1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+def Warning.warn(message, category: nil)
+  puts ""#{category.inspect} #{message.sub(/\A[^:]*:(\d+): /, 'line \1: ')}""
+end
+D = '{""a"":1,""a"":2}'
+
+# without allow_duplicate_key, a duplicate key is a deprecation warning attributed to the caller
+Warning[:deprecated] = true
+p JSON.parse(D)
+p JSON.parse(%Q([1,\n {""b"":1, ""b"":2, ""c"":{""d"":1,""d"":2}}]), symbolize_names: true)
+p JSON.load(D)
+p JSON(D)
+p JSON.parse('{""%s"":1,""%s"":2}')
+# not when it is allowed, or forbidden, or the category is off
+p JSON.parse(D, allow_duplicate_key: true)
+p((JSON.parse(D, allow_duplicate_key: false) rescue $!.message))
+Warning[:deprecated] = false
+p JSON.parse(D)
+p JSON.respond_to?(:deprecation_warning)
+", @"
+:deprecated line 11: warning: detected duplicate key ""a"" in JSON object. This will raise an error in json 3.0 unless enabled via `allow_duplicate_key: true` at line 1 column 1
+{""a"" => 2}
+:deprecated line 12: warning: detected duplicate key ""d"" in JSON object. This will raise an error in json 3.0 unless enabled via `allow_duplicate_key: true` at line 1 column 21
+:deprecated line 12: warning: detected duplicate key ""b"" in JSON object. This will raise an error in json 3.0 unless enabled via `allow_duplicate_key: true` at line 1 column 2
+[1, {b: 2, c: {d: 2}}]
+:deprecated line 13: warning: detected duplicate key ""a"" in JSON object. This will raise an error in json 3.0 unless enabled via `allow_duplicate_key: true` at line 1 column 1
+{""a"" => 2}
+:deprecated line 14: warning: detected duplicate key ""a"" in JSON object. This will raise an error in json 3.0 unless enabled via `allow_duplicate_key: true` at line 1 column 1
+{""a"" => 2}
+:deprecated line 15: warning: detected duplicate key ""%s"" in JSON object. This will raise an error in json 3.0 unless enabled via `allow_duplicate_key: true` at line 1 column 1
+{""%s"" => 2}
+{""a"" => 2}
+""duplicate key \""a\"" at line 1 column 1""
+{""a"" => 2}
+true
+");
+        }
+
+        /// <summary>
+        /// JSON::Parser is JSON::Ext::Parser, as in the json gem: a source and a ParserConfig made from the
+        /// options, JSON::Parser.parse, JSON.parser and JSON.parser=. ParserConfig reads the grammar's options,
+        /// not object_class or create_additions, and converts the source's encoding once where Parser.parse
+        /// does twice. A duplicate key's warning names the line the gem's names. None of it existed.
+        /// </summary>
+        public void Json_Parser1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+def t
+  p yield
+rescue => e
+  p [e.class, e.message]
+end
+
+# json/ext.rb's JSON::Parser: JSON::Ext::Parser, a source and a ParserConfig
+p JSON::Parser, JSON.parser, JSON::Ext::Parser::Config, JSON::Ext.constants.sort
+p JSON::Parser.instance_methods(false).sort, JSON::Parser.private_instance_methods(false)
+p JSON::Parser.singleton_methods(false), JSON::Parser.method(:parse).arity, JSON::Ext::ParserConfig.instance_methods(false)
+pr = JSON::Parser.new('{""a"":[1.5]}', symbolize_names: true, decimal_class: Rational)
+p pr.parse, pr.source, pr.instance_variables
+s = +'[1]'
+pr = JSON::Parser.new(s)
+s << ' '
+p pr.source, pr.source.equal?(s), pr.parse
+t { JSON::Parser.new('{""a"":""b""}', freeze: true).parse.values[0].frozen? }
+t { JSON::Parser.parse('[1]', nil) }
+t { JSON::Parser.parse('[NaN]', allow_nan: true)[0].nan? }
+t { JSON::Ext::ParserConfig.new(nil).parse(Class.new { def to_str = '[2]' }.new) }
+# the options JSON.parse handles itself are not the parser's, nor are String keys
+t { JSON::Parser.new('{""a"":1}', object_class: Struct).parse.class }
+t { JSON::Parser.new('[NaN]', 'allow_nan' => true).parse }
+# errors: the source is made a String when it is parsed, the options must be a Hash
+t { JSON::Parser.new('[1]', 1) }
+t { JSON::Parser.new(1).parse }
+t { JSON::Parser.parse(1, 1) }
+t { JSON::Parser.parse('[1]', true) }
+t { JSON::Parser.new }
+t { JSON::Ext::ParserConfig.new }
+t { JSON::Parser.new('{""a"":1,""a"":2}', allow_duplicate_key: false).parse }
+# ParserConfig#parse converts the source's encoding once; Parser.parse, as JSON.parse, twice
+u = '[0]'.encode('UTF-16LE')
+def u.encode(*) = '[1]'.encode('UTF-16LE')
+t { JSON::Parser.parse(u, nil) }
+t { JSON::Parser.new(u).parse }
+# JSON.parser= replaces JSON::Parser
+c = Class.new
+JSON.parser = c
+p JSON::Parser.equal?(c)
+JSON.parser = JSON::Ext::Parser
+p JSON::Parser
+# a duplicate key's deprecation warning names the caller, as the gem's does (one frame too far for Parser.parse)
+def Warning.warn(message, category: nil)
+  puts ""#{category.inspect} #{message.sub(/\A[^:]*:(\d+): /, 'line \1: ').sub(/ in JSON object.*column/, ' column')}""
+end
+Warning[:deprecated] = true
+d = '{""a"":1,""a"":2}'
+def parse_it(doc) = JSON::Parser.parse(doc, nil)
+p parse_it(d)
+p JSON::Parser.new(d).parse
+p JSON::Ext::ParserConfig.new({}).parse(d)
+", @"
+JSON::Ext::Parser
+JSON::Ext::Parser
+JSON::Ext::ParserConfig
+[:Generator, :Parser, :ParserConfig]
+[:parse, :source]
+[:initialize]
+[:parse]
+2
+[:parse]
+{a: [(3/2)]}
+""{\""a\"":[1.5]}""
+[:@source, :@config]
+""[1] ""
+false
+[1]
+true
+[1]
+true
+[2]
+Hash
+[JSON::ParserError, ""unexpected token 'NaN]' at line 1 column 2""]
+[TypeError, ""wrong argument type Integer (expected Hash)""]
+[TypeError, ""no implicit conversion of Integer into String""]
+[TypeError, ""no implicit conversion of Integer into String""]
+[TypeError, ""wrong argument type true (expected Hash)""]
+[ArgumentError, ""wrong number of arguments (given 0, expected 1..2)""]
+[ArgumentError, ""wrong number of arguments (given 0, expected 1)""]
+[JSON::ParserError, ""duplicate key \""a\"" at line 1 column 1""]
+[1]
+[JSON::ParserError, ""unexpected end of input at line 1 column 2""]
+true
+JSON::Ext::Parser
+:deprecated line 53: warning: detected duplicate key ""a"" column 1
+{""a"" => 2}
+:deprecated line 54: warning: detected duplicate key ""a"" column 1
+{""a"" => 2}
+:deprecated warning: detected duplicate key ""a"" column 1
+{""a"" => 2}
+");
+        }
+
+        /// <summary>
+        /// JSON::VERSION is 2.18.3, the json gem CRuby 4.0 ships and the one the C# parser reproduces, with
+        /// 2.18.2's and 2.18.3's fixes; like that gem's, JSON has no VERSION_ARRAY, VERSION_MAJOR,
+        /// VERSION_MINOR or VERSION_BUILD. It said 2.18.0 and had all four.
+        /// </summary>
+        public void Json_Version1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# json 2.18.3's version: VERSION alone
+p JSON::VERSION
+p defined?(JSON::VERSION_MAJOR), defined?(JSON::VERSION_MINOR), defined?(JSON::VERSION_BUILD), defined?(JSON::VERSION_ARRAY)
+# 2.18.2: a duplicate key is not a format
+p((JSON.parse('{""%s%s"":1,""%s%s"":2}', allow_duplicate_key: false) rescue $!.message))
+# 2.18.3: a backslash before a raw control character
+p((JSON.parse('[""a\\' + 9.chr + 'b""]', allow_control_characters: true) rescue $!.message))
+p((JSON.parse('[""a\\' + 10.chr + '""]') rescue $!.message))
+", @"
+""2.18.3""
+nil
+nil
+nil
+nil
+""duplicate key \""%s%s\"" at line 1 column 1""
+""invalid escape character in string: '\\' at line 1 column 4""
+""Invalid unescaped newline character (\\n) in string: '\\' at line 1 column 4""
+");
+        }
+
+        /// <summary>
+        /// JSON.parse's max_nesting is read as the json gem's parser_config_init reads it, RTEST(val) ?
+        /// FIX2INT(val) : 0: nil and false for no limit, anything else converted as NUM2INT converts it, with
+        /// its TypeError and RangeError, when a ParserConfig is made. Anything but an Integer was the default 100.
+        /// </summary>
+        public void Json_MaxNesting1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+def t(label)
+  puts ""#{label}: #{yield.inspect}""
+rescue => e
+  puts ""#{label}: #{e.class}: #{e.message}""
+end
+
+# max_nesting is read as the gem's parser_config_init reads it: nil and false for no limit, else NUM2INT
+to_int = Object.new
+def to_int.to_int = 2
+deep = '[[[1]]]'
+['x', true, :a, 1.5, 2.9, Rational(5, 2), to_int, nil, false, 0, -1, 2, 3,
+ 2**31, -2**31 - 1, 2**63, -2**64, 3e9, Float::NAN, Float::INFINITY].each_with_index do |v, i|
+  t(""parse #{i}"") { JSON.parse(deep, max_nesting: v) }
+end
+# a ParserConfig reads it when it is made, and Parser.parse, parse! and load as JSON.parse does
+t('Parser.new') { JSON::Parser.new(deep, max_nesting: 'x') }
+t('Parser.new 1.5') { JSON::Parser.new(deep, max_nesting: 1.5).parse }
+t('ParserConfig.new') { JSON::Ext::ParserConfig.new(max_nesting: true) }
+t('Parser.parse') { JSON::Parser.parse(deep, max_nesting: 2**40) }
+t('parse!') { JSON.parse!(deep, max_nesting: 2.5) }
+t('load') { JSON.load(deep, nil, max_nesting: :a) }
+", @"
+parse 0: TypeError: no implicit conversion of String into Integer
+parse 1: TypeError: no implicit conversion of true into Integer
+parse 2: TypeError: no implicit conversion of Symbol into Integer
+parse 3: JSON::NestingError: nesting of 2 is too deep
+parse 4: JSON::NestingError: nesting of 3 is too deep
+parse 5: JSON::NestingError: nesting of 3 is too deep
+parse 6: JSON::NestingError: nesting of 3 is too deep
+parse 7: [[[1]]]
+parse 8: [[[1]]]
+parse 9: [[[1]]]
+parse 10: JSON::NestingError: nesting of 1 is too deep
+parse 11: JSON::NestingError: nesting of 3 is too deep
+parse 12: [[[1]]]
+parse 13: RangeError: integer 2147483648 too big to convert to 'int'
+parse 14: RangeError: integer -2147483649 too small to convert to 'int'
+parse 15: RangeError: bignum too big to convert into 'long'
+parse 16: RangeError: bignum too big to convert into 'long'
+parse 17: RangeError: integer 3000000000 too big to convert to 'int'
+parse 18: RangeError: float NaN out of range of integer
+parse 19: RangeError: float Inf out of range of integer
+Parser.new: TypeError: no implicit conversion of String into Integer
+Parser.new 1.5: JSON::NestingError: nesting of 2 is too deep
+ParserConfig.new: TypeError: no implicit conversion of true into Integer
+Parser.parse: RangeError: integer 1099511627776 too big to convert to 'int'
+parse!: JSON::NestingError: nesting of 3 is too deep
+load: TypeError: no implicit conversion of Symbol into Integer
+");
+        }
+
+        /// <summary>
+        /// json/common.rb's constants, defined on require 'json' as the gem defines them: JSON::NaN, Infinity,
+        /// MinusInfinity, JSON_LOADED, the private PARSE_L_OPTIONS, ParserOptions (object_class, array_class
+        /// and create_additions as on_load procs), and GenericObject autoloaded from json/generic_object.
+        /// </summary>
+        public void Json_Constants1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# json/common.rb's constants, as the gem defines them on require 'json'
+p JSON::NaN.nan?, JSON::Infinity, JSON::MinusInfinity, JSON::JSON_LOADED
+p [JSON::NaN, JSON::Infinity, JSON::JSON_LOADED].map(&:frozen?)
+p JSON::ParserOptions.class, JSON::ParserOptions.singleton_methods.sort
+p((JSON::PARSE_L_OPTIONS rescue $!.class))
+p JSON.parse!('[NaN, [[1]]]', max_nesting: 1)[0].nan? rescue p $!.message
+# ParserOptions.prepare makes object_class and array_class on_load procs
+prepared = JSON::ParserOptions.prepare(object_class: Struct, array_class: Array, x: 1)
+p prepared.keys, prepared[:on_load].lambda?
+p JSON::ParserOptions.prepare(symbolize_names: true).keys
+p((JSON::ParserOptions.prepare(create_additions: true, symbolize_names: true) rescue $!.message))
+# JSON::GenericObject is autoloaded from json/generic_object
+p JSON.autoload?(:GenericObject), JSON.const_defined?(:GenericObject, false)
+", @"
+true
+Infinity
+-Infinity
+true
+[true, true, true]
+Module
+[:prepare]
+NameError
+""nesting of 2 is too deep""
+[:object_class, :array_class, :x, :on_load]
+true
+[:symbolize_names]
+""options :symbolize_names and :create_additions cannot be  used in conjunction""
+""json/generic_object""
+true
+");
+        }
+
+        /// <summary>
+        /// JSON::Fragment, JSON::Coder and the generator's strict and as_json, as in the json gem: a
+        /// Fragment is written as its json, strict writes only what JSON has a form for and hands anything
+        /// else to as_json (the object and whether it is a key) or raises, State#generate writes to an IO,
+        /// and a Coder is a strict State with its block as as_json and a ParserConfig. None of it existed.
+        /// </summary>
+        public void Json_FragmentCoder1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'; require 'stringio'
+
+def t(label)
+  puts ""#{label}: #{yield.inspect}""
+rescue => e
+  puts ""#{label}: #{e.class}: #{e.message.sub(/0x\h+/, 'X')}""
+end
+
+# JSON::Fragment: a piece of JSON written as it is
+F = JSON::Fragment
+t('fragment') { [F.new('[1, 2]'), F.members, F.new('1').to_json(nil, 1)] }
+t('to_str') { F.new(Class.new { def to_str = '""s""' }.new).json }
+t('not a string') { F.new(1) }
+t('generate') { JSON.generate({ count: 2, items: F.new('[1, 2]') }) }
+t('pretty') { JSON.pretty_generate([F.new('[1,2]'), { 'a' => F.new('x y') }]) }
+t('strict') { JSON.generate([F.new('{ }')], strict: true) }
+t('subclass strict') { JSON.generate([Class.new(F).new('1')], strict: true) }
+t('own to_json') { f = F.new('1'); def f.to_json(*) = '2'; JSON.generate([f]) }
+
+# the generator's strict and as_json: as_json is called with the object and whether it is a key
+t('strict object') { JSON.generate([Object.new], strict: true) }
+t('strict symbol') { JSON.generate([:a, { b: :c }], strict: true) }
+t('strict key') { JSON.generate({ 1 => 1 }, strict: true) }
+t('strict nan') { JSON.generate([0.0 / 0], strict: true) }
+t('strict subclass') { JSON.generate([Class.new(Hash).new], strict: true) }
+t('as_json') { JSON.generate([1r, { 2r => 3r }], strict: true, as_json: ->(o, k) { ""#{o}#{k}"" }) }
+t('as_json one arg') { JSON.generate([1r], strict: true, as_json: ->(o) { o.to_s }) }
+t('as_json not a proc') { JSON.generate([1r], strict: true, as_json: 1) }
+t('as_json same') { JSON.generate([1r], strict: true, as_json: ->(o, k) { o }) }
+t('as_json key') { JSON.generate({ 1r => 1 }, strict: true, as_json: ->(o, k) { 2r }) }
+t('as_json nan') { JSON.generate([0.0 / 0], strict: true, as_json: ->(o, k) { [1] }, indent: ' ', array_nl: ""\n"") }
+t('as_json bad utf8') { JSON.generate([""\xff"".b, { ""\xfe"".b => 1 }], strict: true, as_json: ->(o, k) { 'ok' }) }
+t('as_json bad utf8 key') { JSON.generate({ ""\xff"".b => 1 }, strict: true, as_json: ->(o, k) { 1 }) }
+t('not strict') { JSON.generate([1r], as_json: ->(o, k) { 'x' }) }
+t('to_json state') { [1r].to_json(JSON::State.new(strict: true)) }
+t('state') { s = JSON::State.new(strict: true); [s.strict?, s.as_json, s.generate([1], nil)] }
+t('state io') { io = StringIO.new; [JSON::State.new.generate([1], io).equal?(io), io.string] }
+
+# JSON::Coder: a strict State with the block as its as_json, and a ParserConfig from the same options
+c = JSON::Coder.new { |o| o.to_s }
+t('dump') { c.dump([1, 1r, :s, { 2r => nil }]) }
+t('generate') { c.generate(F.new('{}')) }
+t('load') { [c.load('{""a"":[1,2.5]}'), c.parse('[1]')] }
+t('io') { io = StringIO.new; [c.dump([1], io).equal?(io), io.string] }
+t('no block') { JSON::Coder.new.dump([Object.new]) }
+t('options') { JSON::Coder.new(symbolize_names: true, allow_trailing_comma: true).load('{""a"":1,}') }
+t('generator options') { JSON::Coder.new(indent: '  ', object_nl: ""\n"", allow_nan: true).dump({ 'a' => 0.0 / 0 }) }
+t('strict false') { JSON::Coder.new(strict: false).dump([Object.new]) }
+t('frozen') { [c.instance_variables, c.instance_variable_get(:@state).frozen?, c.instance_variable_get(:@parser_config).frozen?] }
+t('options kept') { h = { strict: false }; JSON::Coder.new(h); h }
+t('nesting') { [JSON::Coder.new(max_nesting: 1).dump([[1]])] }
+t('nesting load') { JSON::Coder.new(max_nesting: 1).load('[[1]]') }
+", @"
+fragment: [#<struct JSON::Fragment json=""[1, 2]"">, [:json], ""1""]
+to_str: ""\""s\""""
+not a string: TypeError:  no implicit conversion of Integer into String
+generate: ""{\""count\"":2,\""items\"":[1, 2]}""
+pretty: ""[\n  [1,2],\n  {\n    \""a\"": x y\n  }\n]""
+strict: ""[{ }]""
+subclass strict: JSON::GeneratorError: #<Class:X> not allowed in JSON
+own to_json: ""[2]""
+strict object: JSON::GeneratorError: Object not allowed in JSON
+strict symbol: ""[\""a\"",{\""b\"":\""c\""}]""
+strict key: JSON::GeneratorError: Integer not allowed as object key in JSON
+strict nan: JSON::GeneratorError: NaN not allowed in JSON
+strict subclass: JSON::GeneratorError: #<Class:X> not allowed in JSON
+as_json: ""[\""1/1false\"",{\""2/1true\"":\""3/1false\""}]""
+as_json one arg: ArgumentError: wrong number of arguments (given 2, expected 1)
+as_json not a proc: TypeError: no implicit conversion of Integer into Proc
+as_json same: JSON::GeneratorError: Rational not allowed in JSON
+as_json key: JSON::GeneratorError: Rational not allowed as object key in JSON
+as_json nan: ""[\n [\n   1\n  ]\n]""
+as_json bad utf8: ""[\""ok\"",{\""ok\"":1}]""
+as_json bad utf8 key: JSON::GeneratorError: Integer not allowed as object key in JSON
+not strict: ""[\""1/1\""]""
+to_json state: JSON::GeneratorError: Rational not allowed in JSON
+state: [true, false, ""[1]""]
+state io: [true, ""[1]""]
+dump: ""[1,\""1/1\"",\""s\"",{\""2/1\"":null}]""
+generate: ""{}""
+load: [{""a"" => [1, 2.5]}, [1]]
+io: [true, ""[1]""]
+no block: JSON::GeneratorError: Object not allowed in JSON
+options: {a: 1}
+generator options: ""{\n  \""a\"":NaN\n}""
+strict false: JSON::GeneratorError: Object not allowed in JSON
+frozen: [[:@state, :@parser_config], true, true]
+options kept: {strict: false}
+nesting: JSON::NestingError: nesting of 1 is too deep. Did you try to serialize objects with circular references?
+nesting load: JSON::NestingError: nesting of 2 is too deep
+");
+        }
+
+        /// <summary>
+        /// on_load and freeze as the json gem's parser has them: on_load is called with every value as it is
+        /// completed (a key before its value, a container after its contents, made of what on_load answered),
+        /// and freeze freezes each String, Array and object as it is made, before on_load sees it. on_load was
+        /// ignored, and freeze was a pass over the result.
+        /// </summary>
+        public void Json_OnLoad1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+$log = []
+def rec = ->(v) { $log << ""#{v.inspect}:#{v.class}#{v.frozen? ? ':F' : ''}""; v }
+def run(label)
+  $log = []
+  r = begin; yield.inspect; rescue => e; ""#{e.class}: #{e.message}""; end
+  puts ""#{label}: #{$log.join(' | ')}"", ""  => #{r}""
+end
+
+# on_load sees every value as it is completed, bottom up: a key before its value, a container after
+# its contents, which are what on_load answered for them
+doc = '{""a"":[1,{""b"":2.5}],""c"":""s"",""d"":null,""e"":true}'
+run('plain') { JSON.parse(doc, on_load: rec) }
+run('scalars') { [JSON.parse('1', on_load: rec), JSON.parse('""s""', on_load: rec), JSON.parse('[]', on_load: rec), JSON.parse('{}', on_load: rec)] }
+run('transform') { JSON.parse(doc, on_load: ->(v) { $log << v.inspect; v.is_a?(Integer) ? v + 1 : v.is_a?(Array) ? v.reverse : v }) }
+run('keys') { JSON.parse('{""a"":{""b"":1}}', on_load: ->(v) { $log << v.inspect; v.is_a?(String) ? v.upcase : v }) }
+run('symbolize') { JSON.parse('{""a"":[1]}', on_load: rec, symbolize_names: true) }
+run('decimal') { JSON.parse('[1.5, 2]', on_load: rec, decimal_class: Rational) }
+run('dup keys') { JSON.parse('{""a"":1,""a"":2}', on_load: rec, allow_duplicate_key: true) }
+run('nan') { JSON.parse('[NaN, 12345678901234567890]', on_load: rec, allow_nan: true) }
+run('nil, false') { [JSON.parse('[1]', on_load: nil), JSON.parse('[1]', on_load: false)] }
+run('raises') { JSON.parse('[1,2]', on_load: ->(v) { $log << v.inspect; raise 'x' if v == 2; v }) }
+run('parse error') { JSON.parse('[1,2,', on_load: rec) }
+run('Parser') { JSON::Parser.new('[1,{""a"":2}]', on_load: rec).parse }
+run('Parser.parse') { JSON::Parser.parse('[1]', on_load: rec) }
+run('ParserConfig') { JSON::Ext::ParserConfig.new(on_load: rec).parse('{""a"":[]}') }
+run('Coder') { JSON::Coder.new(on_load: rec).load('[1]') }
+
+# freeze: Strings, Arrays and objects are frozen as they are made, before on_load sees them;
+# what on_load answers is not frozen, and equal Strings are one String
+run('freeze') { JSON.parse(doc, on_load: rec, freeze: true) }
+run('freeze answer') { r = JSON.parse('{""a"":[1]}', on_load: ->(v) { $log << ""#{v.inspect}#{v.frozen?}""; v.is_a?(Array) ? v + [2] : v }, freeze: true); [r, r.frozen?, r['a'].frozen?] }
+run('freeze shared') { h = JSON.parse('{""a"":""a"",""b"":[""a"",""b""]}', freeze: true); [h.keys[0].equal?(h['a']), h['a'].equal?(h['b'][0]), h.frozen?, h['b'].frozen?] }
+run('no freeze') { a = JSON.parse('[""a"",""a"",[]]'); [a[0].equal?(a[1]), a[0].frozen?, a[2].frozen?, a.frozen?] }
+run('Parser freeze') { r = JSON::Parser.new('{""a"":[""s""]}', freeze: true).parse; [r.frozen?, r['a'].frozen?, r['a'][0].frozen?] }
+", @"
+plain: ""a"":String:F | 1:Integer:F | ""b"":String:F | 2.5:Float:F | {""b"" => 2.5}:Hash | [1, {""b"" => 2.5}]:Array | ""c"":String:F | ""s"":String | ""d"":String:F | nil:NilClass:F | ""e"":String:F | true:TrueClass:F | {""a"" => [1, {""b"" => 2.5}], ""c"" => ""s"", ""d"" => nil, ""e"" => true}:Hash
+  => {""a"" => [1, {""b"" => 2.5}], ""c"" => ""s"", ""d"" => nil, ""e"" => true}
+scalars: 1:Integer:F | ""s"":String | []:Array | {}:Hash
+  => [1, ""s"", [], {}]
+transform: ""a"" | 1 | ""b"" | 2.5 | {""b"" => 2.5} | [2, {""b"" => 2.5}] | ""c"" | ""s"" | ""d"" | nil | ""e"" | true | {""a"" => [{""b"" => 2.5}, 2], ""c"" => ""s"", ""d"" => nil, ""e"" => true}
+  => {""a"" => [{""b"" => 2.5}, 2], ""c"" => ""s"", ""d"" => nil, ""e"" => true}
+keys: ""a"" | ""b"" | 1 | {""B"" => 1} | {""A"" => {""B"" => 1}}
+  => {""A"" => {""B"" => 1}}
+symbolize: :a:Symbol:F | 1:Integer:F | [1]:Array | {a: [1]}:Hash
+  => {a: [1]}
+decimal: (3/2):Rational:F | 2:Integer:F | [(3/2), 2]:Array
+  => [(3/2), 2]
+dup keys: ""a"":String:F | 1:Integer:F | ""a"":String:F | 2:Integer:F | {""a"" => 2}:Hash
+  => {""a"" => 2}
+nan: NaN:Float:F | 12345678901234567890:Integer:F | [NaN, 12345678901234567890]:Array
+  => [NaN, 12345678901234567890]
+nil, false: 
+  => [[1], [1]]
+raises: 1 | 2
+  => RuntimeError: x
+parse error: 1:Integer:F | 2:Integer:F
+  => JSON::ParserError: unexpected end of input at line 1 column 6
+Parser: 1:Integer:F | ""a"":String:F | 2:Integer:F | {""a"" => 2}:Hash | [1, {""a"" => 2}]:Array
+  => [1, {""a"" => 2}]
+Parser.parse: 1:Integer:F | [1]:Array
+  => [1]
+ParserConfig: ""a"":String:F | []:Array | {""a"" => []}:Hash
+  => {""a"" => []}
+Coder: 1:Integer:F | [1]:Array
+  => [1]
+freeze: ""a"":String:F | 1:Integer:F | ""b"":String:F | 2.5:Float:F | {""b"" => 2.5}:Hash:F | [1, {""b"" => 2.5}]:Array:F | ""c"":String:F | ""s"":String:F | ""d"":String:F | nil:NilClass:F | ""e"":String:F | true:TrueClass:F | {""a"" => [1, {""b"" => 2.5}], ""c"" => ""s"", ""d"" => nil, ""e"" => true}:Hash:F
+  => {""a"" => [1, {""b"" => 2.5}], ""c"" => ""s"", ""d"" => nil, ""e"" => true}
+freeze answer: ""a""true | 1true | [1]true | {""a"" => [1, 2]}true
+  => [{""a"" => [1, 2]}, true, false]
+freeze shared: 
+  => [true, true, true, true]
+no freeze: 
+  => [false, false, false, false]
+Parser freeze: 
+  => [true, true, true]
+");
+        }
+
+        /// <summary>
+        /// JSON.parse does object_class, array_class and create_additions as the json gem does, as on_load procs
+        /// (ParserOptions.prepare) that run on each value as the parser completes it, before the program's
+        /// on_load. They were a pass over the result after the parse.
+        /// </summary>
+        public void Json_ParserOptions1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+require 'json/add/core'
+$log = []
+def rec = ->(v) { $log << ""#{v.inspect}:#{v.class}#{v.frozen? ? ':F' : ''}""; v }
+def run(label)
+  $log = []
+  r = begin; yield.inspect; rescue => e; ""#{e.class}: #{e.message}""; end
+  puts ""#{label}: #{$log.join(' | ')}"", ""  => #{r}""
+end
+class UpHash < Hash
+  def []=(k, v)
+    super(k.to_s.upcase, v)
+  end
+end
+class MyArray < Array; end
+
+# JSON.parse makes object_class, array_class and create_additions on_load procs (ParserOptions.prepare),
+# which run before the program's on_load on each value
+doc = '{""a"":[1,{""b"":2.5}],""c"":""s""}'
+run('object_class') { JSON.parse(doc, on_load: rec, object_class: UpHash) }
+run('array_class') { JSON.parse(doc, on_load: rec, array_class: MyArray) }
+run('both') { JSON.parse(doc, object_class: UpHash, array_class: MyArray) }
+run('object_class freeze') { r = JSON.parse('{""a"":[1]}', object_class: UpHash, freeze: true); [r, r.frozen?, r['A'].frozen?] }
+run('create_additions') { JSON.parse('{""x"":{""json_class"":""Range"",""a"":[1,2,false]}}', on_load: rec, create_additions: true) }
+run('create_additions object_class') { JSON.parse('{""x"":{""json_class"":""Range"",""a"":[1,2,false]}}', create_additions: true, object_class: UpHash) }
+run('create_additions false') { JSON.parse('{""json_class"":""Range"",""a"":[1,2,false]}', create_additions: false) }
+run('create_id') { JSON.create_id = 'k'; JSON.parse('{""k"":""Range"",""a"":[1,2,true]}', create_additions: true) }
+JSON.create_id = nil
+run('symbolize_names and create_additions') { JSON.parse('{}', symbolize_names: true, create_additions: true) }
+run('unknown class') { JSON.parse('{""json_class"":""NoSuchClass""}', create_additions: true) }
+run('parse!') { JSON.parse!('[NaN, [[1]]]', object_class: UpHash).size }
+run('options not a Hash') { JSON.parse('{}', [[:symbolize_names, true]]) }
+run('nil options') { JSON.parse('{""a"":1}', nil) }
+run('Parser ignores them') { JSON::Parser.new('{""a"":[1]}', object_class: UpHash, array_class: MyArray).parse.class }
+", @"
+object_class: ""a"":String:F | 1:Integer:F | ""b"":String:F | 2.5:Float:F | {""B"" => 2.5}:UpHash | [1, {""B"" => 2.5}]:Array | ""c"":String:F | ""s"":String | {""A"" => [1, {""B"" => 2.5}], ""C"" => ""s""}:UpHash
+  => {""A"" => [1, {""B"" => 2.5}], ""C"" => ""s""}
+array_class: ""a"":String:F | 1:Integer:F | ""b"":String:F | 2.5:Float:F | {""b"" => 2.5}:Hash | [1, {""b"" => 2.5}]:MyArray | ""c"":String:F | ""s"":String | {""a"" => [1, {""b"" => 2.5}], ""c"" => ""s""}:Hash
+  => {""a"" => [1, {""b"" => 2.5}], ""c"" => ""s""}
+both: 
+  => {""A"" => [1, {""B"" => 2.5}], ""C"" => ""s""}
+object_class freeze: 
+  => [{""A"" => [1]}, false, true]
+create_additions: ""x"":String:F | ""json_class"":String:F | ""Range"":String | ""a"":String:F | 1:Integer:F | 2:Integer:F | false:FalseClass:F | [1, 2, false]:Array | 1..2:Range:F | {""x"" => 1..2}:Hash
+  => {""x"" => 1..2}
+create_additions object_class: 
+  => {""X"" => {""JSON_CLASS"" => ""Range"", ""A"" => [1, 2, false]}}
+create_additions false: 
+  => {""json_class"" => ""Range"", ""a"" => [1, 2, false]}
+create_id: 
+  => 1...2
+symbolize_names and create_additions: 
+  => ArgumentError: options :symbolize_names and :create_additions cannot be  used in conjunction
+unknown class: 
+  => ArgumentError: can't get const NoSuchClass: uninitialized constant NoSuchClass
+parse!: 
+  => 2
+options not a Hash: 
+  => TypeError: no implicit conversion of Symbol into Integer
+nil options: 
+  => {""a"" => 1}
+Parser ignores them: 
+  => Hash
+");
+        }
+
+        /// <summary>
+        /// JSON.load and unsafe_load are the json gem's: the proc is the parser's on_load, and JSON.load's
+        /// create_additions is nil, which makes the objects a document names with a deprecation warning
+        /// attributed to the caller; JSON.restore and the default-option accessors warn as deprecated.
+        /// </summary>
+        public void Json_Load1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'; require 'stringio'
+
+require 'json/add/core'
+def Warning.warn(message, category: nil)
+  puts ""#{category.inspect} #{message.sub(/\A[^:]*:(\d+): /, 'line \1: ')}""
+end
+Warning[:deprecated] = true
+d = '{""a"":{""json_class"":""Range"",""a"":[1,2,false]}}'
+
+# JSON.load's defaults are the gem's: create_additions nil makes the objects with a deprecation
+# warning, once per object, attributed to the caller
+p JSON.load(d)
+def load_it(doc) = JSON.load(doc)
+p load_it(d)
+p JSON.parse(d, create_additions: nil)
+p JSON.restore(d, nil, create_additions: false)
+p JSON.unsafe_load(d), JSON.load(d, nil, create_additions: true)
+p JSON.load_default_options
+JSON.load_default_options = JSON.load_default_options.merge(create_additions: false)
+p JSON.load(d)
+p JSON.unsafe_load_default_options.keys
+Warning[:deprecated] = false
+p JSON.load('{""json_class"":""Range"",""a"":[5,6,false]}', nil, create_additions: nil)
+
+# the proc is on_load; the source may be an IO or have read; blank is null
+p JSON.load('[1,[2]]', ->(v) { v.is_a?(Integer) ? v * 10 : v })
+p JSON.load('[1]', :to_s)
+p JSON.load(nil), JSON.load(''), (JSON.load(nil, nil, allow_blank: false) rescue $!.message)
+p JSON.load(StringIO.new('[1]')), JSON.load(Struct.new(:read).new('[2]'))
+p((JSON.load('[1]', symbolize_names: true) rescue $!.message))
+p JSON.respond_to?(:restore), JSON.private_instance_methods.include?(:restore)
+", @"
+:deprecated line 13: warning: JSON.load implicit support for `create_additions: true` is deprecated and will be removed in 3.0, use JSON.unsafe_load or explicitly pass `create_additions: true`
+{""a"" => 1..2}
+:deprecated line 14: warning: JSON.load implicit support for `create_additions: true` is deprecated and will be removed in 3.0, use JSON.unsafe_load or explicitly pass `create_additions: true`
+{""a"" => 1..2}
+:deprecated line 16: warning: JSON.load implicit support for `create_additions: true` is deprecated and will be removed in 3.0, use JSON.unsafe_load or explicitly pass `create_additions: true`
+{""a"" => 1..2}
+:deprecated line 17: warning: JSON.restore is deprecated and will be removed in json 3.0.0, just use JSON.load
+{""a"" => {""json_class"" => ""Range"", ""a"" => [1, 2, false]}}
+{""a"" => 1..2}
+{""a"" => 1..2}
+:deprecated line 19: warning: JSON.load_default_options is deprecated and will be removed in json 3.0.0
+{allow_nan: true, allow_blank: true, create_additions: nil}
+:deprecated line 20: warning: JSON.load_default_options is deprecated and will be removed in json 3.0.0
+:deprecated line 20: warning: JSON.load_default_options= is deprecated and will be removed in json 3.0.0
+{""a"" => {""json_class"" => ""Range"", ""a"" => [1, 2, false]}}
+:deprecated line 22: warning: JSON.unsafe_load_default_options is deprecated and will be removed in json 3.0.0
+[:max_nesting, :allow_nan, :allow_blank, :create_additions]
+5..6
+[10, [20]]
+""[\""1\""]""
+nil
+nil
+""no implicit conversion of nil into String""
+[1]
+[2]
+[1]
+true
+true
+");
+        }
+
+        /// <summary>
+        /// A parse's frame is labelled JSON::Ext::Parser.parse, as the json gem's C singleton method's is, for
+        /// JSON.parse, JSON.load and a direct call ([RubyFrameLabel]); it was JSON.parse and
+        /// JSON::Ext::ParserMethods::Parser#parse.
+        /// </summary>
+        public void Json_ParseFrameLabel1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# the frame of the parse is JSON::Ext::Parser.parse, as the gem's C singleton method's is, cold and warm
+def labels
+  seen = nil
+  on_load = ->(v) { seen ||= caller_locations(1, 4).map(&:label); v }
+  yield on_load
+  seen.take_while { |l| l.start_with?('JSON') }
+end
+2.times do
+  p labels { |on_load| JSON.parse('[1]', on_load: on_load) }
+  p labels { |on_load| JSON.load('[1]', on_load, create_additions: false) }
+  p labels { |on_load| JSON::Ext::Parser.parse('[1]', on_load: on_load) }
+  p labels { |on_load| JSON::Parser.new('[1]', on_load: on_load).parse }
+end
+", @"
+[""JSON::Ext::Parser.parse"", ""JSON.parse""]
+[""JSON::Ext::Parser.parse"", ""JSON.parse"", ""JSON.load""]
+[""JSON::Ext::Parser.parse""]
+[""JSON::Ext::ParserConfig#parse"", ""JSON::Ext::Parser#parse""]
+[""JSON::Ext::Parser.parse"", ""JSON.parse""]
+[""JSON::Ext::Parser.parse"", ""JSON.parse"", ""JSON.load""]
+[""JSON::Ext::Parser.parse""]
+[""JSON::Ext::ParserConfig#parse"", ""JSON::Ext::Parser#parse""]
+");
+        }
+
+        /// <summary>
+        /// After JSON.parser = another, JSON.parse, parse! and load call that parser's parse, as the json gem's
+        /// JSON.parse calls Parser.parse; with options they took the C# parser's fast path regardless.
+        /// </summary>
+        public void Json_ParserReplacement1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# JSON.parser = another: JSON.parse, parse! and load are its parse, with options or without
+replacement = Class.new do
+  def self.parse(source, opts) = [:custom, source, opts && opts.keys]
+end
+JSON.parser = replacement
+p JSON.parse('[1]'), JSON.parse('[1]', symbolize_names: true), JSON.parse!('[1]')
+p JSON.load('[1]'), JSON::Parser.equal?(replacement)
+JSON.parser = JSON::Ext::Parser
+p JSON.parse('[1]', symbolize_names: true), JSON::Parser
+", @"
+[:custom, ""[1]"", nil]
+[:custom, ""[1]"", [:symbolize_names]]
+[:custom, ""[1]"", [:max_nesting, :allow_nan]]
+[:custom, ""[1]"", [:allow_nan, :allow_blank, :create_additions, :on_load]]
+true
+[1]
+JSON::Ext::Parser
+");
+        }
+
+        /// <summary>
+        /// JSON::Ext::Parser.parse converts the source's encoding before it checks the options, as the json
+        /// gem's cParser_m_parse does, and once more after: an encode that raises is the error before options
+        /// that are not a Hash.
+        /// </summary>
+        public void Json_ParserParseEncoding1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# JSON::Ext::Parser.parse converts the source's encoding before it checks the options, and once more after
+s = '[1]'.encode('UTF-16LE')
+def s.encode(*) = raise(ArgumentError, 'from encode')
+p((JSON::Parser.parse(s, 1) rescue [$!.class, $!.message]))
+p((JSON::Parser.parse(1, 1) rescue [$!.class, $!.message]))
+p((JSON::Parser.parse('[1]', 1) rescue [$!.class, $!.message]))
+u = '[0]'.encode('UTF-16LE')
+def u.encode(*) = '[1]'.encode('UTF-16LE')
+p JSON::Parser.parse(u, nil), JSON::Parser.parse('[2]'.encode('UTF-16LE'), {})
+", @"
+[ArgumentError, ""from encode""]
+[TypeError, ""no implicit conversion of Integer into String""]
+[TypeError, ""wrong argument type Integer (expected Hash)""]
+[1]
+[2]
+");
+        }
+
+        /// <summary>
+        /// ParserConfig#initialize on a frozen config (a Coder's is frozen) is a FrozenError before its options
+        /// are looked at, as the json gem's is; it replaced the options.
+        /// </summary>
+        public void Json_ParserConfigFrozen1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# ParserConfig#initialize on a frozen config is a FrozenError, before its options are looked at
+c = JSON::Ext::ParserConfig.new({})
+c.freeze
+p((c.send(:initialize, { allow_nan: true }) rescue [$!.class, $!.message.sub(/0x\h+/, 'X')]))
+p((c.send(:initialize, 1) rescue $!.class), c.frozen?, (c.parse('[NaN]') rescue $!.class))
+d = JSON::Ext::ParserConfig.new({})
+d.send(:initialize, { allow_nan: true })
+p d.parse('[NaN]')[0].nan?
+coder = JSON::Coder.new
+p((coder.instance_variable_get(:@parser_config).send(:initialize, { allow_nan: true }) rescue $!.class))
+", @"
+[FrozenError, ""can't modify frozen JSON::Ext::ParserConfig: #<JSON::Ext::ParserConfig:X>""]
+FrozenError
+true
+JSON::ParserError
+true
+FrozenError
+");
+        }
+
+        /// <summary>
+        /// A duplicate key without allow_duplicate_key, with the library loaded alone (no json.rb, so no
+        /// JSON.deprecation_warning): the parse keeps the last value, as CRuby's does, where it raised
+        /// NoMethodError.
+        /// </summary>
+        public void Json_DuplicateKeyLibraryOnly1() {
+            TestOutput(@"
+load_assembly 'IronRuby.Libraries', 'IronRuby.StandardLibrary.Json'
+
+# a duplicate key, with the library alone: the parse goes on and keeps the last value
+p JSON.parse('{""a"":1,""a"":2}'), JSON.parse('{""a"":{""b"":1,""b"":2}}', symbolize_names: true)
+p((JSON.parse('{""a"":1,""a"":2}', allow_duplicate_key: false) rescue $!.message))
+", @"
+{""a"" => 2}
+{a: {b: 2}}
+""duplicate key \""a\"" at line 1 column 1""
+");
+        }
+
+        /// <summary>
+        /// A Hash whose String and Symbol keys say the same name, generated: a GeneratorError with
+        /// allow_duplicate_key: false, a deprecation warning without the option, nothing with true, as the
+        /// json gem's JSON.on_mixed_keys_hash does. It was written with the name twice, whatever the option.
+        /// </summary>
+        public void Json_GenerateMixedKeys1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+def Warning.warn(message, category: nil)
+  puts ""#{category.inspect} #{message.sub(/\A[^:]*:(\d+): /, 'line \1: ')}""
+end
+Warning[:deprecated] = true
+def t(l) = (puts ""#{l}: #{yield.inspect}"" rescue puts ""#{l}: #{$!.class}: #{$!.message}"")
+
+# a Hash whose String and Symbol keys say the same name: a GeneratorError with allow_duplicate_key: false,
+# a deprecation warning without the option, nothing with true
+t('false') { JSON.generate({ 'a' => 1, a: 2 }, allow_duplicate_key: false) }
+t('false nested') { JSON.generate([{ 'x' => { 'a' => 1, a: 2 } }], allow_duplicate_key: false) }
+t('false Integer and String') { JSON.generate({ 1 => 1, '1' => 2 }, allow_duplicate_key: false) }
+t('false String first') { JSON.generate({ '1' => 1, 1 => 2 }, allow_duplicate_key: false) }
+t('false distinct') { JSON.generate({ 'a' => 1, b: 2 }, allow_duplicate_key: false) }
+t('State false') { JSON::State.new(allow_duplicate_key: false).generate({ 'a' => 1, a: 2 }) }
+t('true') { JSON.generate({ 'a' => 1, a: 2 }, allow_duplicate_key: true) }
+t('default') { JSON.generate({ 'a' => 1, a: 2 }) }
+t('default State') { JSON::State.new.generate({ 'c' => 1, c: 2 }) }
+t('default to_json') { { 'b' => 1, b: 2 }.to_json }
+t('State') { [JSON::State.new.to_h.key?(:allow_duplicate_key), JSON::State.new(allow_duplicate_key: true).to_h[:allow_duplicate_key], JSON::State.new.send(:allow_duplicate_key?)] }
+t('private') { [JSON.respond_to?(:on_mixed_keys_hash), JSON.respond_to?(:on_mixed_keys_hash, true)] }
+", @"
+false: JSON::GeneratorError: detected duplicate key ""a"" in {""a"" => 1, a: 2}
+false nested: JSON::GeneratorError: detected duplicate key ""a"" in {""a"" => 1, a: 2}
+false Integer and String: JSON::GeneratorError: detected duplicate key ""1"" in {1 => 1, ""1"" => 2}
+false String first: ""{\""1\"":1,\""1\"":2}""
+false distinct: ""{\""a\"":1,\""b\"":2}""
+State false: JSON::GeneratorError: detected duplicate key ""a"" in {""a"" => 1, a: 2}
+true: ""{\""a\"":1,\""a\"":2}""
+:deprecated line 19: warning: detected duplicate key ""a"" in {""a"" => 1, a: 2}.
+This will raise an error in json 3.0 unless enabled via `allow_duplicate_key: true`
+default: ""{\""a\"":1,\""a\"":2}""
+:deprecated line 20: warning: detected duplicate key ""c"" in {""c"" => 1, c: 2}.
+This will raise an error in json 3.0 unless enabled via `allow_duplicate_key: true`
+default State: ""{\""c\"":1,\""c\"":2}""
+:deprecated line 21: warning: detected duplicate key ""b"" in {""b"" => 1, b: 2}.
+This will raise an error in json 3.0 unless enabled via `allow_duplicate_key: true`
+default to_json: ""{\""b\"":1,\""b\"":2}""
+State: [false, true, nil]
+private: [false, true]
+");
+        }
+
+        /// <summary>
+        /// A ParserConfig converts max_nesting once, when it is made, and every parse keeps that Integer,
+        /// as the json gem's parser_config_init does; a parse converted it again.
+        /// </summary>
+        public void Json_ParserConfigMaxNesting1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# a ParserConfig converts max_nesting once, when it is made, and keeps the Integer
+limit = Object.new
+$calls = 0
+def limit.to_int = ($calls += 1) + 1
+config = JSON::Ext::ParserConfig.new(max_nesting: limit)
+p $calls, config.parse('[[1]]'), (config.parse('[[[1]]]') rescue $!.message), $calls
+p JSON::Ext::ParserConfig.new(max_nesting: 1.9).parse('[1]'), (JSON::Ext::ParserConfig.new(max_nesting: 1.9).parse('[[1]]') rescue $!.message)
+p JSON::Ext::ParserConfig.new(max_nesting: false).parse('[[[[1]]]]'), JSON::Ext::ParserConfig.new(max_nesting: 0).parse('[[1]]')
+p JSON::Parser.new('[[[1]]]', max_nesting: 2).then { |pr| [(pr.parse rescue $!.message), (pr.parse rescue $!.message)] }
+", @"
+1
+[[1]]
+""nesting of 3 is too deep""
+1
+[1]
+""nesting of 2 is too deep""
+[[[[1]]]]
+[[1]]
+[""nesting of 3 is too deep"", ""nesting of 3 is too deep""]
+");
+        }
+
+        /// <summary>
+        /// JSON.parse and JSON::Ext::Parser.parse read the options between the two conversions of the source's
+        /// encoding, as the json gem's cParser_m_parse does: a max_nesting that is no Integer is the error before
+        /// a second encode that raises.
+        /// </summary>
+        public void Json_ParseOptionsBetweenConversions1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# the options are read between the two conversions of the source's encoding: a max_nesting that is no
+# Integer is the error before a second encode that raises
+s = '[1]'.encode('UTF-16LE')
+def s.encode(*)
+  second = '[1]'.encode('UTF-16BE')
+  def second.encode(*) = raise(ArgumentError, 'second encode')
+  second
+end
+p((JSON::Parser.parse(s, max_nesting: 'bad') rescue [$!.class, $!.message]))
+p((JSON.parse(s, max_nesting: 'bad') rescue [$!.class, $!.message]))
+p((JSON.parse(s, max_nesting: 2) rescue [$!.class, $!.message]))
+", @"
+[TypeError, ""no implicit conversion of String into Integer""]
+[TypeError, ""no implicit conversion of String into Integer""]
+[ArgumentError, ""second encode""]
+");
+        }
+
+        /// <summary>
+        /// A duplicate key that on_load made of something other than a String is reported with its inspect
+        /// (duplicate key 7), as the json gem's rb_inspect does; it was an InvalidCastException.
+        /// </summary>
+        public void Json_DuplicateKeyFromOnLoad1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# a duplicate key that on_load made of something else is inspected as it is, Symbols as their names
+def t(l) = (puts ""#{l}: #{yield.inspect}"" rescue puts ""#{l}: #{$!.class}: #{$!.message}"")
+seven = ->(v) { v.is_a?(String) ? 7 : v }
+t('Integer, false') { JSON.parse('{""a"":1,""b"":2}', on_load: seven, allow_duplicate_key: false) }
+t('Integer, true') { JSON.parse('{""a"":1,""b"":2}', on_load: seven, allow_duplicate_key: true) }
+t('Array') { JSON.parse('{""a"":1,""b"":2}', on_load: ->(v) { v.is_a?(String) ? [1, 's'] : v }, allow_duplicate_key: false) }
+t('Symbol') { JSON.parse('{""a"":1,""b"":2}', on_load: ->(v) { v.is_a?(String) ? :k : v }, allow_duplicate_key: false) }
+", @"
+Integer, false: JSON::ParserError: duplicate key 7 at line 1 column 1
+Integer, true: {7 => 2}
+Array: JSON::ParserError: duplicate key [1, ""s""] at line 1 column 1
+Symbol: JSON::ParserError: duplicate key ""k"" at line 1 column 1
+");
+        }
+
+        /// <summary>
+        /// A key on_load answers nil for is the Hash's nil key - kept, a duplicate, or rejected under
+        /// allow_duplicate_key: false as duplicate key nil - as in the json gem; it was an ArgumentNullException.
+        /// </summary>
+        public void Json_NilKeyFromOnLoad1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# a key on_load made nil is the Hash's nil key, duplicate or not
+def t(l) = (puts ""#{l}: #{yield.inspect}"" rescue puts ""#{l}: #{$!.class}: #{$!.message}"")
+to_nil = ->(v) { v.is_a?(String) ? nil : v }
+t('nil key') { JSON.parse('{""a"":1}', on_load: to_nil) }
+t('nil keys, true') { JSON.parse('{""a"":1,""b"":2}', on_load: to_nil, allow_duplicate_key: true) }
+t('nil keys, false') { JSON.parse('{""a"":1,""b"":2}', on_load: to_nil, allow_duplicate_key: false) }
+t('nil and a key') { JSON.parse('{""a"":1,""b"":2}', on_load: ->(v) { v == 'a' ? nil : v }).to_a }
+t('freeze') { JSON.parse('{""a"":1}', on_load: to_nil, freeze: true).then { |h| [h, h.frozen?, h.key?(nil)] } }
+", @"
+nil key: {nil => 1}
+nil keys, true: {nil => 2}
+nil keys, false: JSON::ParserError: duplicate key nil at line 1 column 1
+nil and a key: [[nil, 1], [""b"", 2]]
+freeze: [{nil => 1}, true, true]
+");
+        }
+
+        /// <summary>
+        /// The generator's as_json is a Proc or what its to_proc answers, as in the json gem: an object whose
+        /// to_proc answers a Proc is called; one that answers something else, or has none, is a TypeError.
+        /// </summary>
+        public void Json_AsJsonToProc1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# as_json is a Proc, or what to_proc answers
+def t(l) = (puts ""#{l}: #{yield.inspect}"" rescue puts ""#{l}: #{$!.class}: #{$!.message}"")
+converts = Object.new
+def converts.to_proc = ->(o, _k) { ""P#{o}"" }
+not_a_proc = Object.new
+def not_a_proc.to_proc = 1
+t('to_proc') { JSON.generate([1r], strict: true, as_json: converts) }
+t('to_proc not a Proc') { JSON.generate([1r], strict: true, as_json: not_a_proc) }
+t('no to_proc') { JSON.generate([1r], strict: true, as_json: Object.new) }
+t('Proc') { JSON.generate([1r], strict: true, as_json: proc { |o| o.to_s }) }
+t('Symbol') { JSON.generate([1r], strict: true, as_json: :to_s) }
+", @"
+to_proc: ""[\""P1/1\""]""
+to_proc not a Proc: TypeError: can't convert Object to Proc (Object#to_proc gives Integer)
+no to_proc: TypeError: no implicit conversion of Object into Proc
+Proc: ""[\""1/1\""]""
+Symbol: ArgumentError: wrong number of arguments (given 1, expected 0)
+");
+        }
+
+        /// <summary>
+        /// A Hash key of a String subclass is written as what its to_s answers, which must be a String, as the
+        /// json gem's convert_string_subclass does; it was written as its own characters.
+        /// </summary>
+        public void Json_StringSubclassKey1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# a key of a String subclass is written as what its to_s answers, which must be a String
+def t(l) = (puts ""#{l}: #{yield.inspect}"" rescue puts ""#{l}: #{$!.class}: #{$!.message}"")
+class WireKey < String
+  def to_s = 'wire'
+end
+class BadKey < String
+  def to_s = 1
+end
+t('key') { JSON.generate({ WireKey.new('raw') => 1 }) }
+t('key strict') { JSON.generate({ WireKey.new('raw') => 1 }, strict: true) }
+t('key pretty') { JSON.pretty_generate({ WireKey.new('raw') => 1 }) }
+t('value') { JSON.generate([WireKey.new('raw')]) }
+t('to_s not a String') { JSON.generate({ BadKey.new('raw') => 1 }) }
+t('plain String') { JSON.generate({ 'raw' => 1 }) }
+", @"
+key: ""{\""wire\"":1}""
+key strict: ""{\""wire\"":1}""
+key pretty: ""{\n  \""wire\"": 1\n}""
+value: ""[\""raw\""]""
+to_s not a String: TypeError: can't convert BadKey to String (BadKey#to_s gives Integer)
+plain String: ""{\""raw\"":1}""
+");
+        }
+
+        /// <summary>
+        /// Under strict, as_json is asked about a String JSON cannot take as it is (one to transcode, or not
+        /// valid) before it is transcoded, as the json gem's ensure_valid_encoding does; a String in another
+        /// encoding was transcoded without asking.
+        /// </summary>
+        public void Json_AsJsonTranscode1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# under strict, as_json is asked about a String JSON cannot take as it is - in an encoding to transcode,
+# or not valid - before it is transcoded; without an answer of its own it is transcoded as usual
+def t(l) = (puts ""#{l}: #{yield}"" rescue puts ""#{l}: #{$!.class}: #{$!.message}"")
+latin = 'é'.encode('ISO-8859-1')
+t('value') { JSON.generate([latin], strict: true, as_json: ->(_o, _k) { 'replacement' }) }
+t('key') { JSON.generate({ latin => 1 }, strict: true, as_json: ->(_o, _k) { 'rk' }) }
+t('same back') { JSON.generate([latin], strict: true, as_json: ->(o, _k) { o }) }
+t('no as_json') { JSON.generate([latin], strict: true) }
+t('not strict') { JSON.generate([latin], as_json: ->(_o, _k) { 'x' }) }
+t('UTF-8') { JSON.generate(['é'], strict: true, as_json: ->(_o, _k) { 'x' }) }
+t('ASCII in Latin-1') { JSON.generate(['a'.encode('ISO-8859-1')], strict: true, as_json: ->(_o, _k) { 'x' }) }
+t('answer in Latin-1') { JSON.generate([latin], strict: true, as_json: ->(_o, _k) { 'ü'.encode('ISO-8859-1') }) }
+t('invalid UTF-8') { JSON.generate([""\xff"".dup.force_encoding('UTF-8')], strict: true, as_json: ->(_o, _k) { 'ok' }) }
+", @"
+value: [""replacement""]
+key: {""rk"":1}
+same back: [""é""]
+no as_json: [""é""]
+not strict: [""é""]
+UTF-8: [""é""]
+ASCII in Latin-1: [""a""]
+answer in Latin-1: JSON::GeneratorError: source sequence is illegal/malformed utf-8
+invalid UTF-8: [""ok""]
+");
+        }
+
+        /// <summary>
+        /// State#generate and Coder#dump take false, as nil, for no IO and answer the JSON, as the json gem's
+        /// cState_generate does; false was written to.
+        /// </summary>
+        public void Json_StateGenerateFalse1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'; require 'stringio'
+
+# State#generate's and Coder#dump's IO: nil and false are none, and the JSON is the answer
+io = StringIO.new
+p JSON::State.new.generate([1], false), JSON::State.new.generate([1], nil), JSON::State.new.generate([1], io).equal?(io), io.string
+p JSON::Coder.new.dump([2], false), JSON::Coder.new.dump([2])
+", @"
+""[1]""
+""[1]""
+true
+""[1]""
+""[2]""
+""[2]""
+");
+        }
+
+        /// <summary>
+        /// A frozen JSON::State's options do not change: its setters, configure and merge are a FrozenError, as
+        /// in the json gem; a Coder's frozen State could be made non-strict.
+        /// </summary>
+        public void Json_StateFrozen1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# a frozen State's options do not change: a setter, configure, merge and []= are a FrozenError
+def t(l) = (puts ""#{l}: #{yield.inspect.gsub(/0x\h+/, 'X')}"" rescue puts ""#{l}: #{$!.class}: #{$!.message.gsub(/0x\h+/, 'X')}"")
+frozen = JSON::State.new.freeze
+t('setter') { frozen.indent = 'x' }
+t('strict=') { frozen.strict = true }
+t('configure') { frozen.configure(indent: 'x') }
+t('merge') { frozen.merge(indent: 'x') }
+t('unchanged') { [frozen.indent, frozen.strict] }
+t('receiver') { (frozen.indent = 'x') rescue $!.receiver.equal?(frozen) }
+coder = JSON::Coder.new
+t('Coder') { coder.instance_variable_get(:@state).tap { |st| st.strict = false } }
+t('Coder dump') { coder.dump([Object.new]) }
+t('not frozen') { st = JSON::State.new; st.indent = '  '; st.configure(space: ' '); [st.indent, st.space] }
+", @"
+setter: FrozenError: can't modify frozen JSON::Ext::Generator::State: #<JSON::Ext::Generator::State:X>
+strict=: FrozenError: can't modify frozen JSON::Ext::Generator::State: #<JSON::Ext::Generator::State:X>
+configure: FrozenError: can't modify frozen JSON::Ext::Generator::State: #<JSON::Ext::Generator::State:X>
+merge: FrozenError: can't modify frozen JSON::Ext::Generator::State: #<JSON::Ext::Generator::State:X>
+unchanged: ["""", false]
+receiver: true
+Coder: FrozenError: can't modify frozen JSON::Ext::Generator::State: #<JSON::Ext::Generator::State:X>
+Coder dump: JSON::GeneratorError: Object not allowed in JSON
+not frozen: [""  "", "" ""]
+");
+        }
+
+        /// <summary>
+        /// JSON.parse reads the options an options Hash answers through its default proc or default, as the
+        /// json gem's ParserOptions.prepare does; its fast path read only the keys the Hash had.
+        /// </summary>
+        public void Json_ParseOptionsDefault1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# options a Hash answers through its default proc or default are read, as ParserOptions.prepare reads them
+class MyArray < Array; end
+class MyHash < Hash; end
+by_proc = Hash.new { |_h, k| k == :array_class ? MyArray : nil }
+p JSON.parse('[1]', by_proc).class, JSON.load('[1]', nil, by_proc).class
+p((JSON.parse('{""a"":[1]}', Hash.new(MyHash)) rescue $!.message))
+p JSON.parse('{""a"":[1]}', { object_class: MyHash }).class, JSON.parse('[1]', {}).class
+", @"
+MyArray
+Array
+""undefined method 'call' for class MyHash""
+MyHash
+Array
+");
+        }
+
+        /// <summary>
+        /// A JSON::Ext::Parser.parse defined anew in its place is what JSON.parse, parse! and load call, with
+        /// options or without, as in the json gem; with options they took the C# parser's fast path.
+        /// </summary>
+        public void Json_ParserParseRedefined1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+# JSON::Ext::Parser.parse defined anew in its place is what JSON.parse calls, with options or without
+p JSON.parse('[1]', {}), JSON::Ext::Parser.singleton_methods(false), JSON.constants.include?(:PARSE_REDEFINED)
+class << JSON::Ext::Parser
+  alias_method :original_parse, :parse
+  def parse(source, opts) = [:redefined, original_parse(source, opts)]
+end
+p JSON.parse('[1]'), JSON.parse('[1]', {}), JSON.parse('[1]', symbolize_names: true), JSON.load('[2]'), JSON.parse!('[3]')
+", @"
+[1]
+[:parse]
+false
+[:redefined, [1]]
+[:redefined, [1]]
+[:redefined, [1]]
+[:redefined, [2]]
+[:redefined, [3]]
+");
+        }
+
+        /// <summary>
+        /// The line and column of each duplicate-key warning, json 2.18's (newlines counted as its cursor_position counts them), now counted on from the last warning's position rather than walked back from each object, out of order for an outer object after its inner ones.
+        /// </summary>
+        public void Json_DuplicateKeyWarningPosition1() {
+            TestOutput(@"
+require 'ruby4'; require 'json'
+
+MSGS = []
+JSON.singleton_class.prepend(Module.new { def deprecation_warning(message, *) = MSGS << message })
+docs = [
+  %Q({""a"":1,""a"":2}),
+  %Q([{""a"":1,""a"":2},\n {""b"":1,""b"":2},\n\n  {""c"":1,""c"":2}, {""d"":1,""d"":2}]),
+  %Q({""o"":{""i"":{""x"":1,""x"":2},\n""i2"":{""y"":1,""y"":2}},\n""o"":3}),
+  %Q(\n{""a"":1,""a"":2}),
+  %Q([\r\n{""a"":1,""a"":2}\r\n,\n{""a"":1,""a"":2}]),
+]
+docs.each { |d| JSON.parse(d) }
+MSGS.each { |m| puts m[/\A.*?key \S+|at line .*\z/] + "" "" + m[/at line .*\z/] }
+", @"
+detected duplicate key ""a"" at line 1 column 1
+detected duplicate key ""a"" at line 1 column 2
+detected duplicate key ""b"" at line 1 column 2
+detected duplicate key ""c"" at line 3 column 3
+detected duplicate key ""d"" at line 3 column 18
+detected duplicate key ""x"" at line 1 column 11
+detected duplicate key ""y"" at line 1 column 6
+detected duplicate key ""o"" at line 1 column 1
+detected duplicate key ""a"" at line 1 column 1
+detected duplicate key ""a"" at line 1 column 1
+detected duplicate key ""a"" at line 3 column 1
+");
+        }
+
+        /// <summary>
         /// Zlib's streams and checksums. Windows has no libz; there they run on the zlib .NET ships
         /// (ClrZlib), so everything here holds on both: input CRuby compressed, round trips, and
         /// the values libz keeps in the z_stream (total_in, total_out, adler) rather than bytes a
@@ -2458,7 +3911,10 @@ No such file or directory @ rb_sysopen - x
         /// <summary>
         /// Process::CLOCK_* are MRI's Integers (Linux's numbers); clock_gettime takes those and
         /// MRI's emulated-clock Symbols and is Errno::EINVAL for any other clock. The CPU-time
-        /// clocks are processor time, not the monotonic clock.
+        /// clocks are processor time, not the monotonic clock: a thread that sleeps uses little of it,
+        /// and the process has at least the thread's. (Not "the process's below the monotonic clock",
+        /// which a whole run of this suite in one process passes on a machine booted a few minutes
+        /// before: four cores give the process more CPU time than the machine has been up.)
         /// </summary>
         public void Process_ClockGetTime1() {
             TestOutput(@"
@@ -2466,7 +3922,10 @@ p Process::CLOCK_REALTIME, Process::CLOCK_MONOTONIC, Process::CLOCK_PROCESS_CPUT
 def t; yield; rescue => e; ""#{e.class}: #{e.message}""; end
 p t { Process.clock_gettime(:bogus) }, t { Process.clock_gettime(99) }, t { Process.clock_gettime(nil) }, t { Process.clock_gettime(0, :bogus) }
 p (Process.clock_gettime(Process::CLOCK_REALTIME) - Time.now.to_f).abs < 5, Process.clock_gettime(:GETTIMEOFDAY_BASED_CLOCK_REALTIME).class
-p Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID) <= Process.clock_gettime(Process::CLOCK_MONOTONIC), Process.clock_gettime(1, :nanosecond).class
+t0, m0 = Process.clock_gettime(Process::CLOCK_THREAD_CPUTIME_ID), Process.clock_gettime(Process::CLOCK_MONOTONIC)
+sleep 0.3
+p Process.clock_gettime(Process::CLOCK_THREAD_CPUTIME_ID) - t0 < (Process.clock_gettime(Process::CLOCK_MONOTONIC) - m0) / 2
+p Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID) >= Process.clock_gettime(Process::CLOCK_THREAD_CPUTIME_ID), Process.clock_gettime(1, :nanosecond).class
 ", @"
 0
 1
@@ -2478,6 +3937,7 @@ p Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID) <= Process.clock_gett
 ""ArgumentError: unexpected unit: bogus""
 true
 Float
+true
 true
 Integer
 ");
@@ -4274,6 +5734,29 @@ Enumerator::ArithmeticSequence
         /// name they were called by, Array#rfind shows its argument only when given one, and String#each_line and
         /// #each_grapheme_cluster answer to_enum Enumerators.
         /// </summary>
+        /// <summary>
+        /// The prelude names the methods a visibility call changes (Math's module functions, Process's and Fiber's hidden
+        /// constants) with a splatted list: a call with more than five arguments has no precompiled dispatcher and built a
+        /// rule, and with more than thirteen a delegate type, the first time each ran (~5% of `ir -e 1's instructions). The calls do what
+        /// the plain ones did.
+        /// </summary>
+        public void Prelude_ManyNameVisibility1() {
+            TestOutput(@"
+require 'ruby4'
+names = %i[acosh atanh erf erfc expm1 gamma ldexp lgamma log log10 log1p log2 acos asin atan atan2 cos sin tan cosh sinh tanh asinh exp cbrt sqrt hypot]
+p names.all? { |m| Math.private_method_defined?(m) && Math.singleton_class.public_method_defined?(m) }
+p Math.hypot(3, 4), Math.log2(8), Math.cbrt(27)
+p Process.constants.grep(/SPAWN/), Fiber.constants.grep(/\AMSG_|KILL_TAG/)
+", @"
+true
+5.0
+3.0
+3.0
+[]
+[]
+");
+        }
+
         public void Prelude_AliasNames1() {
             TestOutput(@"
 require 'ruby4'
@@ -5334,6 +6817,26 @@ rmdir broken/x: Errno::ENOENT
 rmdir tofile: Errno::ENOTDIR
 rmdir todir: Errno::ENOTDIR
 link still there: :ok
+");
+        }
+
+        /// <summary>
+        /// Dir.glob and Dir.[] with a nil pattern: the TypeError names String, as MRI's FilePathValue does, not the Object of the
+        /// binder's [NotNull] on a params array.
+        /// </summary>
+        public void Dir_GlobNilPattern1() {
+            TestOutput(@"
+[-> { Dir.glob(nil) }, -> { Dir.glob(nil, 0) }, -> { Dir[nil] }, -> { Dir[""*"", nil] }, -> { Dir.glob([nil]) }].each do |f|
+  f.call
+rescue TypeError => e
+  puts e.message
+end
+", @"
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
 ");
         }
 
@@ -6439,6 +7942,290 @@ end
         }
 
         /// <summary>
+        /// Random#rand, Random.rand and Kernel#rand draw a positive Integer limit, and a Float with no argument, from the
+        /// MT directly (perf/rand): the numbers are still MT19937's as CRuby draws them for a seed, a subclass's and the
+        /// errors take the generator's own path, and srand changes the generator the direct path reads.
+        /// </summary>
+        public void Random_DirectDraws1() {
+            TestOutput(@"
+require 'ruby4'
+srand(42)
+p Array.new(6) { |i| Random.rand(i + 1) }
+p Array.new(6) { |i| rand(i + 1) }
+p [rand(-5), rand(2**40), Random.rand(2**70)]
+r = Random.new(3)
+p Array.new(6) { r.rand(10) }
+p [r.rand.round(12), (Random.new(3).rand(0) rescue $!.class)]
+p [(Random.rand(-3) rescue $!.class), (Random.rand(nil) rescue $!.class), (Random.rand(1, 2) rescue $!.class)]
+srand(5)
+p [[1, 2, 3, 4, 5, 6].shuffle, [1, 2, 3, 4, 5, 6].sample, [1, 2, 3, 4, 5, 6].sample(3)]
+c = Class.new(Random)
+srand(3)
+a = c.rand(100)
+srand(3)
+p a == Random.rand(100)
+p [Random.srand(11).class, Random.srand(12)]
+", @"
+[0, 0, 0, 2, 2, 4]
+[0, 0, 2, 1, 2, 2]
+[2, 375095422324, 648271470142454775447]
+[8, 9, 3, 8, 8, 0]
+[0.569311327435, ArgumentError]
+[ArgumentError, ArgumentError, ArgumentError]
+[[6, 3, 5, 2, 1, 4], 4, [1, 2, 6]]
+true
+[Integer, 11]
+");
+        }
+
+        /// <summary>
+        /// Data#hash, #==, #eql?, #deconstruct and #to_h read the members' values from the stored layout (perf/data): the
+        /// recursion guard only for values that can lead back to a Data (a String subclass's #== and a string's own can), the
+        /// same hash, and a NaN member equal to itself,
+        /// as CRuby's rb_equal answers for the same object.
+        /// </summary>
+        public void Data_LayoutValues1() {
+            TestOutput(@"
+require 'ruby4'
+D = Data.define(:x, :y)
+E = Data.define(:x, :y)
+d = D.new(x: 1, y: 2)
+p [D.new(x: 1, y: ""s"").hash == D.new(x: 1, y: ""s"").hash, d.hash == E.new(x: 1, y: 2).hash, d.hash == D.new(x: 1, y: 3).hash]
+a = []
+r = D.new(x: a, y: 1)
+a << r
+p [r.hash.class, D.new(x: D.new(x: 1, y: 2), y: nil).hash == D.new(x: D.new(x: 1, y: 2), y: nil).hash]
+p [d == D.new(x: 1, y: 2), d == E.new(x: 1, y: 2), d == D.new(x: 1.0, y: 2), d.eql?(D.new(x: 1.0, y: 2)), d.eql?(D.new(x: 1, y: 2))]
+o = Object.new
+def o.==(_) = true
+p [D.new(x: o, y: 1) == D.new(x: 2, y: 1), D.new(x: 2, y: 1) == D.new(x: o, y: 1)]
+n = Float::NAN
+p [D.new(x: n, y: 1) == D.new(x: n, y: 1), D.new(x: n, y: 1).eql?(D.new(x: n, y: 1))]
+p [d.to_h, d.to_h { |key, v| [key.to_s, v * 2] }, d.to_h.equal?(d.to_h), d.deconstruct]
+p({ D.new(x: 1, y: 2) => :v }[D.new(x: 1, y: 2)])
+p Class.new(D).new(x: 1, y: 2).to_h
+class Evil < String
+  def ==(_) = $d1 == $d2
+  def eql?(_) = $d1.eql?($d2)
+  def hash = $d1.hash
+end
+$d1 = D.new(x: Evil.new(""a""), y: 1)
+$d2 = D.new(x: Evil.new(""a""), y: 1)
+p [$d1 == $d2, $d1.eql?($d2), $d1.hash.class]
+s = +""a""
+def s.==(_) = $e1 == $e2
+$e1 = D.new(x: s, y: 1)
+$e2 = D.new(x: +""a"", y: 1)
+p $e1 == $e2
+", @"
+[true, false, false]
+[Integer, true]
+[true, false, true, false, true]
+[true, true]
+[true, true]
+[{x: 1, y: 2}, {""x"" => 2, ""y"" => 4}, false, [1, 2]]
+:v
+{x: 1, y: 2}
+[true, true, Integer]
+true
+");
+        }
+
+        /// <summary>
+        /// Struct#to_h reads the member list and the slots, with a block yielding each member and value from its own
+        /// loop, as rb_struct_to_h does (perf/structtoh): not a subclass's own #[], #members or #each_pair, and each value
+        /// as the loop comes to its slot, so a block that sets a later member yields the new value.
+        /// </summary>
+        public void Struct_ToHashSlots1() {
+            TestOutput(@"
+require 'ruby4'
+S = Struct.new(:x, :y)
+s = S.new(1, 2)
+p [s.to_h, s.to_h { |k, v| [k.to_s, v] }, s.to_h(&->(k, v) { [v, k] })]
+p [Class.new(S) { def [](_) = 99 }.new(1, 2).to_h, Class.new(S) { def members = [:p, :q] }.new(1, 2).to_h]
+p Class.new(S) { def each_pair = yield(:z, 0) }.new(1, 2).to_h { |a, b| [a, b] }
+p [(s.to_h { |k, _| k } rescue $!.class), (s.to_h { |k, _| [k] } rescue $!.message), s.to_h { break 42 }]
+p [Struct.new(:a, :b, keyword_init: true).new(a: 1, b: 2).to_h, s.to_h.equal?(s.to_h)]
+t = S.new(1, 2)
+p [t.to_h { |k, v| t.y = 99 if k == :x; [k, v] }, Class.new(S) { def [](_) = 99 }.new(1, 2).to_h { |k, v| [k, v] }]
+", @"
+[{x: 1, y: 2}, {""x"" => 1, ""y"" => 2}, {1 => :x, 2 => :y}]
+[{x: 1, y: 2}, {x: 1, y: 2}]
+{x: 1, y: 2}
+[TypeError, ""element has wrong array length (expected 2, was 1)"", 42]
+[{a: 1, b: 2}, false]
+[{x: 1, y: 99}, {x: 1, y: 2}]
+");
+        }
+
+        /// <summary>
+        /// Array#difference, #union and #intersection with one argument are the C# #-, #| and #& on the receiver, under
+        /// private aliases (perf/aryset): a plain Array for a subclass, and a program's own Array#- is not called, as in
+        /// CRuby's rb_ary_difference_multi.
+        /// </summary>
+        public void Array_SetOperationsOneArgument1() {
+            TestOutput(@"
+require 'ruby4'
+a = [1, 2, 2, 3, 4, nil, 1.0]
+p [a.difference([2, 4]), a.difference, a.difference([1], [3]), [1, 1.0].difference([1])]
+p [a.union([5, 2]), [1, 1, 2].union, [1].union([2, 1], [3]), a.intersection([2, 4, 9]), [1, 2, 3].intersection([2, 3], [3])]
+sub = Class.new(Array)
+p [sub.new([1, 2]).difference([1]).class, sub.new([1, 2]).union([3]).class, sub.new([1, 2]).intersection([1]).class]
+p [(a.difference(nil) rescue $!.class), (a.union(5) rescue $!.class)]
+class Array
+  alias __saved_minus -
+  remove_method :-
+  def -(_) = :redefined
+end
+r = [1, 2].difference([1])
+class Array
+  remove_method :-
+  alias - __saved_minus
+end
+p r
+", @"
+[[1, 3, nil, 1.0], [1, 2, 2, 3, 4, nil, 1.0], [2, 2, 4, nil, 1.0], [1.0]]
+[[1, 2, 3, 4, nil, 1.0, 5], [1, 2], [1, 2, 3], [2, 4], [3]]
+[Array, Array, Array]
+[TypeError, TypeError]
+[2]
+");
+        }
+
+        /// <summary>
+        /// Hash#compact copies and deletes with the core's own #dup and #delete_if and tests for nil itself, as
+        /// rb_hash_compact does (perf/hcompact): a subclass's #dup or #delete_if and a value's #nil? are not called. The
+        /// test's Proc is a hidden constant that no constant reflection sees and a program's own IR_NIL_VALUE is not hidden by.
+        /// </summary>
+        public void Hash_CompactCore1() {
+            TestOutput(@"
+require 'ruby4'
+p [{a: 1, b: nil, c: false, d: 2}.compact, {}.compact]
+h = Hash.new(5)
+h[:a] = nil
+h[:b] = 1
+c = h.compact
+p [c, c.default, c[:zz]]
+o = Object.new
+def o.nil? = true
+p({a: o}.compact.size)
+sub = Class.new(Hash) { def dup = :mine }
+p sub.new.merge!(a: nil, b: 1).compact
+sub2 = Class.new(Hash) { def delete_if = :mine }
+p sub2.new.merge!(a: nil, b: 1).compact
+c = {a: nil, b: 1}.freeze.compact
+p [c, c.frozen?]
+IR_NIL_VALUE = :mine
+class MyHash < Hash; p IR_NIL_VALUE; end
+p [Hash.constants, Hash.const_defined?(:NIL_VALUE__), (Hash::NIL_VALUE__ rescue $!.message)]
+p MyHash.new.merge!(a: nil, b: 1).compact
+", @"
+[{a: 1, c: false, d: 2}, {}]
+[{b: 1}, 5, 5]
+1
+{b: 1}
+{b: 1}
+[{b: 1}, false]
+:mine
+[[], false, ""uninitialized constant Hash::NIL_VALUE__""]
+{b: 1}
+");
+        }
+
+        /// <summary>
+        /// Hash#fetch_values looks each key up with the core's #key? and #[], as rb_hash_fetch_values does (perf/fvalues):
+        /// a subclass's own #key? or #[] does not change the answer; the block, the KeyError and its receiver and key as before.
+        /// </summary>
+        public void Hash_FetchValuesCore1() {
+            TestOutput(@"
+require 'ruby4'
+h = {a: 1, b: nil, ""s"" => 2}
+p [h.fetch_values(:a, :b), h.fetch_values, h.fetch_values(:a, :zz) { |k| k.to_s * 2 }]
+begin
+  h.fetch_values(:a, :zz)
+rescue KeyError => e
+  p [e.message, e.receiver.equal?(h), e.key]
+end
+p [(h.fetch_values(""x"" * 80) rescue $!.message), Hash.new(5).fetch_values, (Hash.new(5).fetch_values(:q) rescue $!.class)]
+p [Class.new(Hash) { def key?(_) = false }.new.merge!(a: 1).fetch_values(:a), Class.new(Hash) { def [](_) = 99 }.new.merge!(a: 1).fetch_values(:a)]
+p h.fetch_values(:zz) { break 5 }
+", @"
+[[1, nil], [], [1, ""zzzz""]]
+[""key not found: :zz"", true, :zz]
+[""key not found: \""xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx..."", [], KeyError]
+[[1], [1]]
+5
+");
+        }
+
+        /// <summary>
+        /// Data#deconstruct_keys answers Symbol keys from the members' Hash (perf/datadk): the same keys in the same
+        /// order, the stop at the first that is not a member, and other keys through the conversions as before.
+        /// </summary>
+        public void Data_DeconstructKeysSymbols1() {
+            TestOutput(@"
+require 'ruby4'
+D = Data.define(:x, :y)
+d = D.new(x: 1, y: 2)
+p [d.deconstruct_keys([:x]), d.deconstruct_keys([:x, :y]), d.deconstruct_keys([]), d.deconstruct_keys(nil)]
+p [d.deconstruct_keys([:z, :x]), d.deconstruct_keys([:x, :z]), d.deconstruct_keys([:x, :y, :z]), d.deconstruct_keys([:x, ""y""])]
+p [(d.deconstruct_keys([1]) rescue $!.class), (d.deconstruct_keys(:x) rescue $!.class)]
+r = case d
+    in {x: Integer => v, y:} then [v, y]
+    end
+p r
+", @"
+[{x: 1}, {x: 1, y: 2}, {}, {x: 1, y: 2}]
+[{}, {x: 1}, {}, {x: 1, ""y"" => 2}]
+[TypeError, TypeError]
+[1, 2]
+");
+        }
+
+        /// <summary>
+        /// Data#deconstruct_keys(nil) and Struct#deconstruct_keys(nil) answer the members' Hash (rb_struct_to_h), not what a
+        /// redefined #to_h returns, and neither reads a member through a redefined reader. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Data_DeconstructKeysToH1() {
+            TestOutput(@"
+require 'ruby4'
+D = Data.define(:a, :b) do
+  def to_h; {x: 1}; end
+end
+d = D.new(a: 1, b: 2)
+p d.deconstruct_keys(nil)
+p d.deconstruct_keys([:a])
+p d.deconstruct
+case d
+in {a: 1, b:} then p b
+end
+S = Struct.new(:a, :b) do
+  def to_h; {x: 1}; end
+end
+s = S.new(1, 2)
+p s.deconstruct_keys(nil), s.deconstruct_keys([:b])
+case s
+in {a:} then p a
+end
+E = Data.define(:a)
+class E2 < E
+  def a; :redef; end
+  def to_h; {}; end
+end
+p E2.new(a: 1).deconstruct_keys(nil)
+", @"
+{a: 1, b: 2}
+{a: 1}
+[1, 2]
+2
+{a: 1, b: 2}
+{b: 2}
+1
+{a: 1}
+");
+        }
+
+        /// <summary>
         /// The URI parser IronRuby patches (its \g calls written out) has MRI's constants and no others: the
         /// pieces the patch builds its host pattern from were public constants of URI::RFC3986_Parser.
         /// </summary>
@@ -7399,6 +9186,44 @@ rstep excl: [1, 4, 7]
 rstep endless: [1, 6, 11]
 rstep ret: true
 rstep float: [1.0, 1.5, 2.0]
+");
+        }
+
+        /// <summary>
+        /// Range#sum of Integers with an init that is not an Integer or a Float: MRI's int_range_sum adds with rb_int_plus(init, n),
+        /// which asks n.coerce(init), and Integer#coerce makes a Rational a Float: (1..10).sum(1r) is 56.0.
+        /// </summary>
+        public void Range_SumCoercedInit1() {
+            TestOutput(@"
+require 'ruby4'
+[1r, Rational(1,2), ""2"", 2**70, -1, Complex(1,0), 1.5].each { |i| p (1..10).sum(i) }
+["""", nil, Object.new, Complex(1, 1)].each do |i|
+  begin
+    p (1..10).sum(i)
+  rescue => e
+    p [e.class, e.message]
+  end
+end
+p (1..0).sum(1r), (5...5).sum(1r), (1...10).sum(1r), (1..10).sum(1r) { |x| x }
+Integer.prepend(Module.new { def coerce(o) = [o, 100] })
+p (1..10).sum(1r)
+", @"
+56.0
+55.5
+57.0
+1180591620717411303479
+54
+56.0
+56.5
+[ArgumentError, ""invalid value for Float(): \""\""""]
+[TypeError, ""can't convert nil into Float""]
+[TypeError, ""can't convert Object into Float""]
+[RangeError, ""can't convert 1+1i into Float""]
+(1/1)
+(1/1)
+46.0
+(56/1)
+(101/1)
 ");
         }
 
@@ -8926,6 +10751,279 @@ p 40.times.map { |i| [opt(i % 2, k: i % 3), req(1, k: i % 2)] }.uniq.size
         }
 
         /// <summary>
+        /// A block with keyword parameters is bound by BlockDispatcherKeywords (onto a trailing hidden parameter), which
+        /// places a keyword hash and auto-splats as MRI 3.2+ does: a single Array to `|a, k: 1|' is a, to `|a, b, k: 1|'
+        /// it is split and none of it is keywords; a positional Hash is not keywords. define_method bodies and lambdas
+        /// count the positionals against the declared signature.
+        /// </summary>
+        public void Block_KeywordDispatcher1() {
+            TestOutput(@"
+def err = yield rescue ""#{$!.class}: #{$!.message}""
+p1 = proc { |a, k: 1| [a, k] }
+p2 = proc { |a, b, k: 1| [a, b, k] }
+p0 = proc { |k: 1| k }
+pk = proc { |a, **o| [a, o] }
+p p1.call([1, 2]), p1.call(1, 2), p1.call(1, {k: 2}), p1.call(k: 2), p1.call(1, k: 2), p1.call(1, 2, 3, k: 4), p1.call
+p p2.call([1, 2]), p2.call([1, 2, {k: 3}]), p2.call(k: 5), p2.call(1, k: 5), p2.call(*[1, 2], k: 6)
+p p0.call(1), p0.call({k: 2}), p0.call(k: 2), pk.call(1, x: 2), pk.call(1, {x: 2}), [[1, 2]].map(&p1), {a: 1}.map(&p2)
+p err { p1.call(1, j: 2) }, err { proc { |a, k:| [a, k] }.call(1) }, err { lambda { |a, k: 1| a }.call(1, 2) }
+class C
+  define_method(:kw) { |x, k: 2| x + k }
+  define_method(:kwr) { |x, k:| [x, k] }
+end
+c = C.new
+p c.kw(1), c.kw(1, k: 5), err { c.kw }, err { c.kw(1, 2) }, err { c.kwr(1) }, c.method(:kw).arity, c.method(:kwr).parameters
+p 40.times.map { |i| [p1.call(i % 2, k: i % 3), c.kw(i % 2), p2.call([i % 2, 1])] }.uniq.size
+", @"
+[[1, 2], 1]
+[1, 1]
+[1, 1]
+[nil, 2]
+[1, 2]
+[1, 4]
+[nil, 1]
+[1, 2, 1]
+[1, 2, 1]
+[nil, nil, 5]
+[1, nil, 5]
+[1, 2, 6]
+1
+1
+2
+[1, {x: 2}]
+[1, {}]
+[[[1, 2], 1]]
+[[:a, 1, 1]]
+""ArgumentError: unknown keyword: :j""
+""ArgumentError: missing keyword: :k""
+""ArgumentError: wrong number of arguments (given 2, expected 1)""
+3
+6
+""ArgumentError: wrong number of arguments (given 0, expected 1)""
+""ArgumentError: wrong number of arguments (given 2, expected 1)""
+""ArgumentError: missing keyword: :k""
+-2
+[[:req, :x], [:keyreq, :k]]
+6
+");
+        }
+
+        /// <summary>
+        /// A Proc made by Symbol#to_proc calls the method on its first argument with up to two more through sites of as many
+        /// (BlockDispatcherSymbol), with more through the splat: arguments, keywords, a block, iterators and yields, the
+        /// receiver, arity, visibility and keyword errors.
+        /// </summary>
+        public void Symbol_ToProcSites1() {
+            TestOutput(@"
+def err = yield rescue ""#{$!.class}: #{$!.message[/\A[^\n]*/]}""
+class S
+  def initialize(v) = (@v = v)
+  attr_reader :v
+  def one(a) = [@v, a]
+  def two(a, b) = [@v, a, b]
+  def kw(a = 0, k: 1) = [@v, a, k]
+  def blk = block_given? ? yield(@v) : :noblk
+  private def priv = :priv
+end
+s = S.new(1)
+def y2(o, a) = yield(o, a)
+p :v.to_proc.call(s), :one.to_proc.call(s, 2), :two.to_proc.call(s, 2, 3), :kw.to_proc.call(s, 2, k: 3), err { :kw.to_proc.call(s, 2, 3, k: 4) }
+p [s, S.new(2)].map(&:v), [[1, 2]].map(&:first), y2(s, 5, &:one), y2(5, 3, &:+), :blk.to_proc.call(s) { |x| x + 10 }
+p err { :v.to_proc.call }, err { :v.to_proc.call(s, 1) }, err { :priv.to_proc.call(s) }, err { :kw.to_proc.call(s, j: 1) }
+c = 0
+300.times { |i| c += :one.to_proc.call(s, i)[1] + [i].map(&:succ)[0] }
+p c
+", @"
+1
+[1, 2]
+[1, 2, 3]
+[1, 2, 3]
+""ArgumentError: wrong number of arguments (given 2, expected 0..1)""
+[1, 2]
+[1]
+[1, 5]
+8
+11
+""ArgumentError: no receiver given""
+""ArgumentError: wrong number of arguments (given 1, expected 0)""
+""NoMethodError: private method 'priv' called for an instance of S""
+""ArgumentError: unknown keyword: :j""
+90000
+");
+        }
+
+        /// <summary>
+        /// A Symbol#to_proc Proc called or yielded to with keywords alone takes the call's keyword hash for its receiver, which
+        /// the method and whatever it hands self on to see as a plain Hash: the next method taking keywords binds it as an
+        /// argument, not as its keywords, cold and warm, and so does a splat of it.
+        /// </summary>
+        public void Symbol_ToProcKeywordReceiver1() {
+            TestOutput(@"
+require 'ruby4'
+def m(a = nil, **kw) = [a, kw]
+p m(:itself.to_proc.call(k: 1))
+def y = yield(a: 1)
+p m(y(&:itself))
+module Log; def self.info(msg = nil, **opts) = [msg, opts]; end
+class Hash; def log = Log.info(self); end
+p :log.to_proc.call(user: 1)
+h = :itself.to_proc.call(k: 2)
+p m(*[h]), m(h), h.frozen?
+r = nil
+300.times { |i| r = m(:itself.to_proc.call(k: i)) }
+p r
+", @"
+[{k: 1}, {}]
+[{a: 1}, {}]
+[{user: 1}, {}]
+[{k: 2}, {}]
+[{k: 2}, {}]
+false
+[{k: 299}, {}]
+");
+        }
+
+        /// <summary>
+        /// A Proc made by Method#to_proc calls the method with up to three arguments through sites of as many
+        /// (BlockDispatcherMethod), with more through the splat: arguments, keywords, a block, iterators (no auto-splat), the
+        /// arity and keyword errors.
+        /// </summary>
+        public void Method_ToProcSites1() {
+            TestOutput(@"
+def err = yield rescue ""#{$!.class}: #{$!.message[/\A[^\n]*/]}""
+class M
+  def m0 = :m0
+  def m1(a) = [:m1, a]
+  def m2(a, b) = [:m2, a, b]
+  def m3(a, b, c) = [:m3, a, b, c]
+  def kw(a, k: 1) = [a, k]
+  def blk(a = 0) = block_given? ? yield(a) : :noblk
+  def rest(*a) = a
+end
+o = M.new
+p0, p1, p2, p3, pk, pb, pr = %i[m0 m1 m2 m3 kw blk rest].map { |n| o.method(n).to_proc }
+p p0.call, p1.call(1), p2.call(1, 2), p3.call(1, 2, 3), p1.(4), p2[5, 6], pr.call(1, 2, 3, 4)
+p pk.call(1, k: 2), pb.call(2) { |x| x * 3 }, pb.call, [[1, 2]].map(&p1), [1, 2].map(&p1)
+p err { p1.call }, err { p2.call(1) }, err { p3.call(1, 2, 3, 4) }, err { pk.call(1, j: 2) }, err { [[1, 2]].map(&p2) }
+s = 0
+300.times { |i| s += p1.call(i)[1] + p2.call(i, 1)[2] + p3.call(1, 2, i)[3] }
+p s
+", @"
+:m0
+[:m1, 1]
+[:m2, 1, 2]
+[:m3, 1, 2, 3]
+[:m1, 4]
+[:m2, 5, 6]
+[1, 2, 3, 4]
+[1, 2]
+6
+:noblk
+[[:m1, [1, 2]]]
+[[:m1, 1], [:m1, 2]]
+""ArgumentError: wrong number of arguments (given 0, expected 1)""
+""ArgumentError: wrong number of arguments (given 1, expected 2)""
+""ArgumentError: wrong number of arguments (given 4, expected 3)""
+""ArgumentError: unknown keyword: :j""
+""ArgumentError: wrong number of arguments (given 1, expected 2)""
+90000
+");
+        }
+
+        /// <summary>
+        /// Kernel#public_send with one, two and three arguments goes to a site of as many (KernelOps.PublicSendMessage), as
+        /// send does: arguments, keywords, a block, method_missing, the visibility and arity errors, a bad name.
+        /// </summary>
+        public void Kernel_PublicSendArities1() {
+            TestOutput(@"
+def err = yield rescue ""#{$!.class}: #{$!.message[/\A[^\n]*/]}""
+class P
+  def one(a) = [:one, a]
+  def two(a, b) = [:two, a, b]
+  def three(a, b, c) = [:three, a, b, c]
+  def kw(a, k: 1) = [a, k]
+  def blk(a, b = 0) = [a, b, block_given? ? yield(a) : :none]
+  def method_missing(name, *args, **kw) = name == :mm ? [:mm, args, kw] : super
+  def respond_to_missing?(name, priv = false) = name == :mm || super
+  protected def prot(a) = a
+  private def priv(a) = a
+end
+o = P.new
+p o.public_send(:one, 1), o.public_send(:two, 1, 2), o.public_send(""three"", 1, 2, 3), o.public_send(:kw, 1, k: 2)
+p o.public_send(:blk, 1) { |x| x * 10 }, o.public_send(:blk, 1, 2, &:succ), o.public_send(:mm, 1, k: 2)
+p err { o.public_send(:priv, 1) }, err { o.public_send(:prot, 1) }, err { o.public_send(:one, 1, 2) }
+p err { o.public_send(:kw, 1, { k: 2 }) }, err { o.public_send(1, 2) }, err { o.public_send(:nope, 1, 2, 3) }
+s = 0
+300.times { |i| s += o.public_send(:one, i)[1] + o.public_send(:two, i, 1)[2] + o.public_send(:kw, i, k: 2)[1] }
+p s
+", @"
+[:one, 1]
+[:two, 1, 2]
+[:three, 1, 2, 3]
+[1, 2]
+[1, 0, 10]
+[1, 2, 2]
+[:mm, [1], {k: 2}]
+""NoMethodError: private method 'priv' called for an instance of P""
+""NoMethodError: protected method 'prot' called for an instance of P""
+""ArgumentError: wrong number of arguments (given 2, expected 1)""
+""ArgumentError: wrong number of arguments (given 2, expected 1)""
+""TypeError: 1 is not a symbol nor a string""
+""NoMethodError: undefined method 'nope' for an instance of P""
+45750
+");
+        }
+
+        /// <summary>
+        /// The method JIT takes a define_method body with keywords (lowered onto ?kw?, Parameters.BlockKeywords), as it takes a
+        /// def's (JitKeywords): calls with and without keywords run the typed body, and every call its entry refuses - too few
+        /// or too many positionals, keywords in a positional, a positional Hash, a missing or unknown keyword - runs the
+        /// generic body, which raises what MRI raises.
+        /// </summary>
+        public void Block_KeywordDispatcherJit1() {
+            int specialized = IronRuby.Runtime.Jit.JitRuntime.Specialized;
+            TestOutput(@"
+def err = yield rescue ""#{$!.class}: #{$!.message}""
+class C
+  def initialize = (@v = 10)
+  define_method(:kw) { |x, k: 2| x + k + @v }
+  define_method(:kwr) { |x, k:| x * k }
+  define_method(:kw0) { |k: 3, j: 4| k + j }
+  define_method(:kwo) { |x, **o| [x, o] }
+end
+c = C.new
+s = 0
+200.times { |i| s += c.kw(i) + c.kw(i, k: i) + c.kwr(i, k: 2) + c.kw0 + c.kw0(j: i) }
+p s, c.kwo(1, a: 2), c.kwo(3)
+p c.kw(1, k: 5), c.kw(2), c.kw0(k: 1, j: 1), c.kwr(3, k: 3)
+p err { c.kw }, err { c.kw(1, 2) }, err { c.kw(k: 1) }, err { c.kw(1, {k: 1}) }, err { c.kw(1, j: 1) }
+p err { c.kwr(1) }, err { c.kwr(1, k: 1, z: 2) }, err { c.kw0(1) }, err { c.kw0({k: 1}) }, err { c.kw(1, 2, k: 3) }
+p 40.times.map { |i| [c.kw(i % 2, k: i % 3), c.kw0(j: i % 2)] }.uniq.size
+", @"
+125800
+[1, {a: 2}]
+[3, {}]
+16
+14
+2
+9
+""ArgumentError: wrong number of arguments (given 0, expected 1)""
+""ArgumentError: wrong number of arguments (given 2, expected 1)""
+""ArgumentError: wrong number of arguments (given 0, expected 1)""
+""ArgumentError: wrong number of arguments (given 2, expected 1)""
+""ArgumentError: unknown keyword: :j""
+""ArgumentError: missing keyword: :k""
+""ArgumentError: unknown keyword: :z""
+""ArgumentError: wrong number of arguments (given 1, expected 0)""
+""ArgumentError: wrong number of arguments (given 1, expected 0)""
+""ArgumentError: wrong number of arguments (given 2, expected 1)""
+6
+");
+            int specializedHere = IronRuby.Runtime.Jit.JitRuntime.Specialized - specialized;
+            Assert(specializedHere >= 3, System.String.Format("methods specialized: {0} (expected 3)", specializedHere));
+        }
+
+        /// <summary>
         /// IR_EVAL_LOCAL_CACHE: eval'd code reads and writes the locals it knows by name through a site that remembers
         /// where the name resolved (LocalVariableSite) - one text on two bindings, locals an eval defined, local_variable_set
         /// after a read, a block of the text, a binding of a light frame, Binding#dup, a local another thread defined
@@ -10213,6 +12311,24 @@ true
         }
 
         /// <summary>
+        /// Exception#detailed_message of a message that is not valid in its encoding: MRI's rb_decorate_message finds its lines
+        /// with memchr, where String#split refused it (an ArgumentError, and the report of such a SyntaxError said only its class).
+        /// </summary>
+        public void Exception_DetailedMessageInvalidBytes1() {
+            TestOutput(@"
+require 'ruby4'
+e = SyntaxError.new(""x.rb:2: syntax error found\n> 2 | p \""Stra\xC3\x9Fe\""\n"".b.force_encoding(""US-ASCII""))
+p e.detailed_message(highlight: false)
+p e.detailed_message(highlight: false).encoding
+p RuntimeError.new(""a\xFF\nb"").detailed_message(highlight: true)
+", @"
+""x.rb:2: syntax error found (SyntaxError)\n> 2 | p \""Stra\xC3\x9Fe\""\n""
+#<Encoding:US-ASCII>
+""\e[1ma\xFF (\e[1;4mRuntimeError\e[m\e[1m)\e[m\n\e[1mb\e[m""
+");
+        }
+
+        /// <summary>
         /// Encoding::UNICODE_VERSION, which the standard library's unicode_normalize checks its tables against
         /// (CRuby's TestRequireLib for unicode_normalize/normalize and tables).
         /// </summary>
@@ -10299,6 +12415,39 @@ p Marshal.load(Marshal.dump([u, u])).map { |x| x.instance_variable_get(:@w) }
 ", @"
 ""can't dump recursive object using _dump()""
 [[1, 2], [1, 2]]
+");
+        }
+
+        /// <summary>
+        /// Bytes that are not of a source's encoding are prism's to report, as MRI's SyntaxError 'invalid multibyte character':
+        /// an eval of a US-ASCII String with a byte above 0x7F (it was taken as UTF-8), an EUC-JP one (a DecoderFallbackException),
+        /// and a file whose magic comment says us-ascii (a DecoderFallbackException as it was read).
+        /// </summary>
+        public void Source_InvalidBytesInEncoding1() {
+            TestOutput(@"
+require 'ruby4'
+def try
+  p yield
+rescue SyntaxError => e
+  puts ""#{e.class}: #{e.message.b[/invalid .*/]}""
+end
+try { eval(""\""Stra\xC3\x9Fe\"""".b.force_encoding(""US-ASCII"")) }
+try { eval(""\""\xFF\"""".b.force_encoding(""EUC-JP"")) }
+try { eval(""'\xA4\xA2'"".b.force_encoding(""EUC-JP"")).bytes }
+try { eval(""__ENCODING__"".b.force_encoding(""US-ASCII"")) }
+path = File.join(ENV[""TMPDIR""] || ""/tmp"", ""ir_source_encoding_#{$$}.rb"")
+File.binwrite(path, ""# encoding: us-ascii\np \""Stra\xC3\x9Fe\""\n"")
+begin
+  try { load path }
+ensure
+  File.delete(path)
+end
+", @"
+SyntaxError: invalid multibyte character 0xC3
+SyntaxError: invalid multibyte character 0xFF
+[164, 162]
+#<Encoding:US-ASCII>
+SyntaxError: invalid multibyte character 0xC3
 ");
         }
 
@@ -11346,7 +13495,7 @@ ok x{} false
 ok a{1,2,3} false
 ok [a{100001}] true
 ok a\{100001} false
-");
+", 0, 1);
         }
 
         /// <summary>
@@ -11583,6 +13732,1739 @@ true
 nil
 ""method""
 nil
+");
+        }
+
+        /// <summary>
+        /// Array#dig, Hash#dig and Struct#dig hand the call to an element's own method_missing when it has no #dig (rb_obj_dig's
+        /// rb_check_funcall), keywords as a last positional Hash; a NoMethodError from it is the TypeError, unless a
+        /// respond_to_missing? of its own said it answers. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Dig_MethodMissing1() {
+            TestOutput(@"
+require 'ruby4'
+class Missing
+  def method_missing(name, *args) = [name, *args]
+end
+class Refuses
+  def method_missing(name, *args) = name == :dig ? super : 1
+end
+class Answers
+  def method_missing(name, *args) = super
+  def respond_to_missing?(name, include_all) = name == :dig
+end
+m = Missing.new
+p [m].dig(0, 1)
+p [m].dig(0, a: 1)
+p [m].dig(0, 1, 2)
+p({k: m}.dig(:k, 1))
+p({k: m}.dig(:k, 1, 2, 3))
+p Struct.new(:a).new(m).dig(:a, 2)
+p [m].dig(0, **{}).class
+begin; [Refuses.new].dig(0, 1); rescue => e; p e; end
+begin; {k: Refuses.new}.dig(:k, 1); rescue => e; p e; end
+begin; [Answers.new].dig(0, 1); rescue => e; p e.class; end
+", @"
+[:dig, 1]
+[:dig, {a: 1}]
+[:dig, 1, 2]
+[:dig, 1]
+[:dig, 1, 2, 3]
+[:dig, 2]
+Missing
+#<TypeError: Refuses does not have #dig method>
+#<TypeError: Refuses does not have #dig method>
+NoMethodError
+");
+        }
+
+        /// <summary>
+        /// A splat from a ruby2_keywords method or a symbol proc passes its marked Hash on as keywords to a method define_method
+        /// made, as to a def (Proc.BuildCall). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Ruby2Keywords_SplatToDefineMethod1() {
+            TestOutput(@"
+require 'ruby4'
+o = Object.new
+o.define_singleton_method(:kw) { |**kw| kw }
+o.define_singleton_method(:pos) { |*a| a }
+o.define_singleton_method(:opt) { |a = 0, k: 1| [a, k] }
+ruby2_keywords def fwd(o, name, *args) = o.send(name, *args)
+ruby2_keywords def via(o, name, *args) = o.__send__(name, *args)
+ruby2_keywords def direct(o, *args) = o.kw(*args)
+h = {a: 1}
+p direct(o, **h)
+p direct(o, a: 2)
+p fwd(o, :pos, 1, **h)
+p Hash.ruby2_keywords_hash?(fwd(o, :pos, **h).last)
+p fwd(o, :opt, k: 5)
+p via(o, :opt, 3)
+p :kw.to_proc.(o, **h)
+p :opt.to_proc.(o, 4, k: 6)
+l = lambda { |**kw| kw }
+ruby2_keywords def lcall(l, *args) = l.(*args)
+p lcall(l, b: 2)
+", @"
+{a: 1}
+{a: 2}
+[1, {a: 1}]
+false
+[0, 5]
+[3, 1]
+{a: 1}
+[4, 6]
+{b: 2}
+");
+        }
+
+        /// <summary>
+        /// Enumerator::Generator#each calls its block with a yielder and the arguments, keywords included, with or without a
+        /// block (generator_each); the yielder of a call without one raises LocalJumpError, reason :noreason, when yielded to.
+        /// Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Generator_EachWithoutBlock1() {
+            TestOutput(@"
+require 'ruby4'
+g = Enumerator::Generator.new { |y, *a| y << 1; y.yield 2, 3; [:done, a] }
+p g.each { |*x| p x }
+p g.each(4, 5) { |*x| p x }
+begin; g.each; rescue LocalJumpError => e; p [e.message, e.reason]; end
+p Enumerator::Generator.new { |_| 7 }.each
+f = ->(_) { true }
+p Enumerator::Generator.new(&f).each(**{})
+begin; Enumerator::Generator.new(&f).each(a: 1); rescue ArgumentError => e; p e.message; end
+p Enumerator::Generator.new { |_, **kw| kw }.each(a: 1)
+", @"
+[1]
+[2, 3]
+[:done, []]
+[1]
+[2, 3]
+[:done, [4, 5]]
+[""no block given"", :noreason]
+7
+true
+""wrong number of arguments (given 2, expected 1)""
+{a: 1}
+");
+        }
+
+        /// <summary>
+        /// Proc#ruby2_keywords refuses a frozen proc, and warns about a proc made by Method#to_proc and about one with no Ruby
+        /// block behind it (symbol, curried, composed) before it looks at the parameters (proc_ruby2_keywords). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Proc_Ruby2KeywordsWarnings1() {
+            TestOutput(@"
+require 'ruby4'
+require 'stringio'
+def warns
+  $stderr = StringIO.new
+  yield
+  $stderr.string.sub(/\A.*?warning: /, """")
+ensure
+  $stderr = STDERR
+end
+o = Object.new
+def o.foo(*args) = args
+puts warns { o.method(:foo).to_proc.ruby2_keywords }
+puts warns { :foo.to_proc.ruby2_keywords }
+puts warns { proc { |*a| a }.curry.ruby2_keywords }
+puts warns { (proc { |*a| a } >> proc { |*a| a }).ruby2_keywords }
+puts warns { ->(a) { a }.ruby2_keywords }
+l = ->(*a) { a }
+p l.ruby2_keywords.equal?(l)
+begin; ->(*a) { a }.freeze.ruby2_keywords; rescue => e; p e.class; end
+begin; :foo.to_proc.freeze.ruby2_keywords; rescue => e; p e.class; end
+", @"
+Skipping set of ruby2_keywords flag for proc (proc created from method)
+Skipping set of ruby2_keywords flag for proc (proc not defined in Ruby)
+Skipping set of ruby2_keywords flag for proc (proc not defined in Ruby)
+Skipping set of ruby2_keywords flag for proc (proc not defined in Ruby)
+Skipping set of ruby2_keywords flag for proc (proc accepts keywords or post arguments or proc does not accept argument splat)
+true
+FrozenError
+FrozenError
+", 0, 5);
+        }
+
+        /// <summary>
+        /// Module#ruby2_keywords takes at least one name (rb_mod_ruby2_keywords). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Module_Ruby2KeywordsArity1() {
+            TestOutput(@"
+require 'ruby4'
+begin; Class.new { ruby2_keywords }; rescue ArgumentError => e; p e.message; end
+begin; Module.new.send(:ruby2_keywords); rescue ArgumentError => e; p e.message; end
+c = Class.new { def m(*a) = a; p ruby2_keywords(:m) }
+p Hash.ruby2_keywords_hash?(c.new.m(k: 1).last)
+", @"
+""wrong number of arguments (given 0, expected 1+)""
+""wrong number of arguments (given 0, expected 1+)""
+nil
+true
+");
+        }
+
+        /// <summary>
+        /// require 'etc' with a constant Etc that is not a module raises the TypeError of CRuby's C extension
+        /// (rb_define_module), naming what it is. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Etc_NotAModule1() {
+            TestOutput(@"
+Etc = (class C1; self; end).new
+begin
+  require 'etc'
+rescue TypeError => e
+  p e.message
+end
+p $LOADED_FEATURES.any? { |f| f.end_with?(""/etc.rb"", ""/etc.so"") }
+", @"
+""Etc is not a module (C1)""
+false
+");
+        }
+
+        /// <summary>
+        /// The block Enumerable#sum gives #each answers nil, as MRI's sum_i does, so an #each that keeps it and calls it
+        /// later gets nil rather than the sum so far. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Enumerable_SumSavedBlock1() {
+            TestOutput(@"
+require 'ruby4'
+class Saved
+  include Enumerable
+  attr_reader :block
+  def each(&block) = @block = block
+end
+e = Saved.new
+yielded = []
+p e.sum { |x| yielded << x; x * 2 }
+p e.block.call(1), e.block.call(2.5), yielded
+e2 = Saved.new
+p e2.sum
+p e2.block.call(3)
+", @"
+0
+nil
+nil
+[1, 2.5]
+0
+nil
+");
+        }
+
+        /// <summary>
+        /// IO#read with a length past an Int32: a RangeError past a C long (NUM2LONG), "string size too big" when the length and
+        /// the buffer's terminator pass LONG_MAX (rb_str_modify_expand), and otherwise NoMemoryError. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void IO_ReadHugeLength1() {
+            TestOutput(@"
+r, w = IO.pipe
+w.write ""foo\nbar""
+w.close
+r.gets
+max = 2**63 - 1
+[[max - 1, Encoding::UTF_16LE], [max - 3, Encoding::UTF_32LE], [2**64, nil], [-2**40, nil], [-2**70, nil], [2**62, Encoding::UTF_32LE], [max, nil]].each do |n, enc|
+  begin
+    enc ? r.read(n, String.new(encoding: enc)) : r.read(n)
+  rescue StandardError, NoMemoryError => e
+    p e
+  end
+end
+p r.read(3)
+", @"
+#<ArgumentError: string size too big>
+#<ArgumentError: string size too big>
+#<RangeError: bignum too big to convert into 'long'>
+#<ArgumentError: negative length -1099511627776 given>
+#<RangeError: bignum too big to convert into 'long'>
+#<NoMemoryError: failed to allocate memory>
+#<NoMemoryError: too large allocation size>
+""bar""
+");
+        }
+
+        /// <summary>
+        /// A super in a block run with a self of another class names, for a module's method, the class the module was mixed
+        /// into (MRI's RCLASS_INCLUDER of its iclass) as the expected class. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Super_WrongSelfIncluder1() {
+            TestOutput(@"
+class Sup; def foo = [:super, self]; end
+module Mod
+  def foo
+    x = Object.new
+    x.instance_eval { super() }
+  end
+end
+class Sub < Sup; include Mod; end
+begin
+  Sub.new.foo
+rescue TypeError => e
+  p e.message
+end
+class Sub2 < Sup
+  def foo
+    Object.new.instance_eval { super() }
+  end
+end
+begin
+  Sub2.new.foo
+rescue TypeError => e
+  p e.message
+end
+class SubSub < Sub; end
+begin
+  SubSub.new.foo
+rescue TypeError => e
+  p e.message
+end
+class Pre < Sup; prepend Mod; end
+begin
+  Pre.new.foo
+rescue TypeError => e
+  p e.message
+end
+module Outer; include Mod; end
+class ViaOuter < Sup; include Outer; end
+begin
+  ViaOuter.new.foo
+rescue TypeError => e
+  p e.message
+end
+", @"
+""self has wrong type to call super in this context: Object (expected Sub)""
+""self has wrong type to call super in this context: Object (expected Sub2)""
+""self has wrong type to call super in this context: Object (expected Sub)""
+""self has wrong type to call super in this context: Object (expected Pre)""
+""self has wrong type to call super in this context: Object (expected ViaOuter)""
+");
+        }
+
+        /// <summary>
+        /// set_trace_func and Thread#add_trace_func report their own c-return to the hook they installed, as MRI's do, also
+        /// when no hook traced library calls before (the rule of the installing call reports none). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void TraceFunc_InstallerReturn1() {
+            TestOutput(@"
+events = []
+name = ""traced""
+eval <<-EOF.gsub(/^.*?: /, """"), nil, name
+ 1: set_trace_func(Proc.new { |event, file, lineno, mid, binding, klass|
+ 2:   events << [event, lineno, mid, klass] if file == name
+ 3: })
+ 4: x = 1 + 1
+ 5: set_trace_func(nil)
+EOF
+events.each { |e| p e }
+events = []
+eval <<-EOF.gsub(/^.*?: /, """"), nil, name
+ 1: Thread.current.add_trace_func(Proc.new { |event, file, lineno, mid, binding, klass|
+ 2:   events << [event, lineno, mid, klass] if file == name
+ 3: })
+ 4: x = 2
+ 5: Thread.current.set_trace_func(nil)
+EOF
+events.each { |e| p e }
+", @"
+[""c-return"", 1, :set_trace_func, Kernel]
+[""line"", 4, nil, nil]
+[""c-call"", 4, :+, Integer]
+[""c-return"", 4, :+, Integer]
+[""line"", 5, nil, nil]
+[""c-call"", 5, :set_trace_func, Kernel]
+[""c-return"", 1, :add_trace_func, Thread]
+[""line"", 4, nil, nil]
+[""line"", 5, nil, nil]
+[""c-call"", 5, :current, Thread]
+[""c-return"", 5, :current, Thread]
+[""c-call"", 5, :set_trace_func, Thread]
+");
+        }
+
+        /// <summary>
+        /// TracePoint#binding is nil for :c_call and :c_return, whose frame is a C function's (MRI's rb_tracearg_binding),
+        /// as set_trace_func's hook gets nil for them. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void TracePoint_CCallNoBinding1() {
+            TestOutput(@"
+r = []
+tp = TracePoint.new(:c_call, :c_return, :call) { |t| r << [t.event, t.method_id, t.binding.class] }
+def m = 1
+tp.enable { 1.+(2); m }
+p r
+b = []
+set_trace_func(proc { |ev, _, _, id, bnd, _| b << [ev, id, bnd.class] })
+x = 1 + 1
+set_trace_func(nil)
+p x
+p b
+", @"
+[[:c_call, :+, NilClass], [:c_return, :+, NilClass], [:call, :m, Binding]]
+2
+[[""c-return"", :set_trace_func, NilClass], [""line"", nil, Binding], [""c-call"", :+, NilClass], [""c-return"", :+, NilClass], [""line"", nil, Binding], [""c-call"", :set_trace_func, NilClass]]
+");
+        }
+
+        /// <summary>
+        /// The method_id of a library method's c_call and c_return, and set_trace_func's id, is the name the method was
+        /// defined with when it is called by an alias; callee_id is the alias. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void TracePoint_AliasedCMethodId1() {
+            TestOutput(@"
+class AliasedCMethod < Hash
+  alias original_size size
+  def size = original_size
+end
+events = []
+aliased = AliasedCMethod.new
+TracePoint.new(:call, :return, :c_call, :c_return) { |tp| events << [tp.event, tp.method_id, tp.callee_id] }.enable { aliased.size }
+events.each { |e| p e }
+b = []
+set_trace_func(proc { |ev, _, _, id, _, _| b << [ev, id] if ev.start_with?(""c-"") })
+aliased.original_size
+set_trace_func(nil)
+p b
+", @"
+[:call, :size, :size]
+[:c_call, :size, :original_size]
+[:c_return, :size, :original_size]
+[:return, :size, :size]
+[[""c-return"", :set_trace_func], [""c-call"", :size], [""c-return"", :size], [""c-call"", :set_trace_func]]
+");
+        }
+
+        /// <summary>
+        /// A symbol proc passes a ruby2_keywords hash given to it as a positional argument on positional, and keywords as
+        /// keywords, as MRI's C function does (RubyOps.NormalizePassedOnRestArgument). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void SymbolProc_Ruby2KeywordsPositional1() {
+            TestOutput(@"
+require 'ruby4'
+class C
+  def m(*a, **k) = [a, k]
+  def n(a, b = 0) = [a, b]
+end
+o = C.new
+h = Hash.ruby2_keywords_hash({k: 1})
+p :m.to_proc.call(o, 1, h)
+p :m.to_proc.call(o, *[1, h], **{})
+p :m.to_proc.call(o, 1, **{k: 2})
+p :m.to_proc.call(o, 1, k: 3)
+p :n.to_proc.call(o, 1, h)
+p [[o, 1, h]].map { |x, *y| :m.to_proc.call(x, *y) }
+p [[1, h]].map(&:size)
+", @"
+[[1, {k: 1}], {}]
+[[1, {k: 1}], {}]
+[[1], {k: 2}]
+[[1], {k: 3}]
+[1, {k: 1}]
+[[[1], {k: 1}]]
+[2]
+");
+        }
+
+        /// <summary>
+        /// A trap handler runs while the main thread waits in Queue#pop, and may push what it waits for, as MRI's pop is an
+        /// interrupt check (TestThread#test_ignore_deadlock). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Queue_PopRunsTrap1() {
+            // no SIGINT to send to oneself on Windows
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) { return; }
+            TestOutput(@"
+require 'ruby4'
+q = Thread::Queue.new
+trap(:INT) { q.push :sig }
+Thread.new { sleep 0.3; Process.kill(:INT, Process.pid) }
+p q.pop
+Thread.new { sleep 0.3; Process.kill(:INT, Process.pid) }
+p q.pop(timeout: 10)
+p q.pop(timeout: 0.2)
+", @"
+:sig
+:sig
+nil
+");
+        }
+
+        /// <summary>
+        /// Set has no #pretty_print until pp is loaded, as in Ruby 4.0 (pp.rb defines Set's); a subclass's
+        /// "#<MySet: {1, 2}>" form is Set::SubclassCompatible's (set/subclass_compatible.rb), which pp.rb's Set#pretty_print does
+        /// not replace.
+        /// </summary>
+        public void Set_PrettyPrint1() {
+            TestOutput(@"
+require 'ruby4'
+require 'set'
+class MySet < Set; end
+p Set[1].respond_to?(:pretty_print), Set.method_defined?(:pretty_print_cycle), MySet.method_defined?(:pretty_print)
+pp Set[1, 2], MySet[1, 2], Set[], MySet[]
+s = Set[1]; s << s; pp s
+m = MySet[1]; m << m; pp m
+require ""pp""
+p Set.method_defined?(:pretty_print), Set.method_defined?(:pretty_print_cycle)
+pp Set[*(1..12).map { |i| ""x"" * i }]
+pp MySet[*(1..12).map { |i| ""x"" * i }]
+", @"
+false
+false
+true
+Set[1, 2]
+#<MySet: {1, 2}>
+Set[]
+#<MySet: {}>
+Set[1, Set[...]]
+#<MySet: {1, #<MySet: {...}>}>
+true
+true
+Set[""x"",
+ ""xx"",
+ ""xxx"",
+ ""xxxx"",
+ ""xxxxx"",
+ ""xxxxxx"",
+ ""xxxxxxx"",
+ ""xxxxxxxx"",
+ ""xxxxxxxxx"",
+ ""xxxxxxxxxx"",
+ ""xxxxxxxxxxx"",
+ ""xxxxxxxxxxxx""]
+#<MySet:
+ {""x"",
+  ""xx"",
+  ""xxx"",
+  ""xxxx"",
+  ""xxxxx"",
+  ""xxxxxx"",
+  ""xxxxxxx"",
+  ""xxxxxxxx"",
+  ""xxxxxxxxx"",
+  ""xxxxxxxxxx"",
+  ""xxxxxxxxxxx"",
+  ""xxxxxxxxxxxx""}>
+");
+        }
+
+        /// <summary>
+        /// Process.wait gives way to Timeout.timeout, Thread#raise and a trap handler while the child runs, as MRI's waitpid
+        /// does (EnvUtil's terminate relies on it). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Process_WaitInterruptible1() {
+            // no sleep(1), SIGUSR1 or SIGKILL to spawn and send on Windows
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) { return; }
+            TestOutput(@"
+require 'ruby4'
+require 'timeout'
+pid = spawn(""sleep"", ""5"")
+t = Time.now
+begin
+  Timeout.timeout(0.5) { Process.wait(pid) }
+rescue Timeout::Error
+  p [:timeout, Time.now - t < 3]
+end
+th = Thread.new { Process.wait(pid) rescue $! }
+sleep 0.2 until th.status == ""sleep""
+th.raise(RuntimeError, ""stop"")
+p th.value.message
+Process.kill(:KILL, pid)
+p Process.wait2(pid)[1].signaled?
+trap(:USR1) { puts ""trap"" }
+pid = spawn(""sleep"", ""1"")
+Thread.new { sleep 0.3; Process.kill(:USR1, Process.pid) }
+p Process.wait(pid) == pid
+", @"
+[:timeout, true]
+""stop""
+true
+trap
+true
+");
+        }
+
+        /// <summary>
+        /// A symbol proc passes a ruby2_keywords hash given to it positionally on as that hash, still marked, and positional;
+        /// a method that then splats its rest list makes it keywords, as MRI does. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void SymbolProc_Ruby2KeywordsSameHash1() {
+            TestOutput(@"
+require 'ruby4'
+class C
+  def g(*a, **k) = [a, k]
+  def m(*a) = [a, g(*a)]
+  def n(*a, **k) = [a, k]
+end
+o = C.new
+h = Hash.ruby2_keywords_hash({k: 1})
+r = :m.to_proc.call(o, 1, h)
+p r, r[0][1].equal?(h)
+r = :n.to_proc.call(o, 1, h)
+p r, r[0][1].equal?(h), Hash.ruby2_keywords_hash?(r[0][1])
+p :n.to_proc.call(o, *[1, h], **{})
+p :n.to_proc.call(o, 1, k: 2)
+p [[o, 1, h]].map { |x, *y| :n.to_proc.call(x, *y) }
+p [o].map(&:n)
+", @"
+[[1, {k: 1}], [[1], {k: 1}]]
+true
+[[1, {k: 1}], {}]
+true
+true
+[[1, {k: 1}], {}]
+[[1], {k: 2}]
+[[[1], {k: 1}]]
+[[[], {}]]
+");
+        }
+
+        /// <summary>
+        /// ARGF in place mode warns that standard input cannot be edited in place, and passes over a "-" among the files
+        /// ("; skipping") rather than reading it, as MRI's argf_next_argv. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void ARGF_InplaceStdin1() {
+            TestOutput(@"
+require 'ruby4'
+require 'stringio'
+def warnings
+  err = $stderr
+  $stderr = StringIO.new
+  r = yield
+  [r, $stderr.string.sub(/\A.*?warning: /, """")]
+ensure
+  $stderr = err
+end
+$stdin = StringIO.new(""foo\n"")
+a = ARGF.class.new
+a.inplace_mode = "".bak""
+p warnings { a.gets }
+$stdin = StringIO.new(""bar\n"")
+b = ARGF.class.new(""-"")
+b.inplace_mode = "".bak""
+p warnings { b.gets }
+", @"
+[""foo\n"", ""Can't do inplace edit for stdio\n""]
+[nil, ""Can't do inplace edit for stdio; skipping\n""]
+");
+        }
+
+        /// <summary>
+        /// ARGF in place mode keeps $stdout at the last file's output until the next file opens, even once ARGF is closed, and
+        /// ends that output at exit (MRI's argf_next_argv and argf_close): reading every file with ARGF.read wrote nothing to the files.
+        /// Expected output is CRuby 4.0's.
+        /// </summary>
+        public void ARGF_InplaceRead1() {
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |dir|
+  original = $stdout
+  begin
+    a, b = File.join(dir, ""a.txt""), File.join(dir, ""b.txt"")
+    File.write(a, ""a1\na2\n"")
+    File.write(b, ""b1\n"")
+    argf = ARGF.class.new(a, b)
+    argf.inplace_mode = """"
+    print argf.read.upcase
+    print ""more""
+    STDOUT.puts $stdout.equal?(STDOUT)
+    argf.close
+    STDOUT.puts $stdout.equal?(STDOUT)
+    $stdout.flush
+    STDOUT.puts File.read(a).inspect, File.read(b).inspect
+  ensure
+    redirected = $stdout
+    $stdout = original
+    redirected.close unless redirected.equal?(original) || redirected.closed?
+  end
+end
+puts :end
+", @"
+false
+false
+""""
+""A1\nA2\nB1\nmore""
+end
+");
+        }
+
+        /// <summary>
+        /// $-i is ARGF.inplace_mode, as MRI's hooked opt_i_get and opt_i_set make it: setting it turns in-place editing on (nil turns it
+        /// off), and both read a copy of a String or of what #to_str makes one, which is kept as a copy; anything else is a TypeError.
+        /// Expected output is CRuby 4.0's.
+        /// </summary>
+        public void ARGF_InplaceGlobal1() {
+            TestOutput(@"
+require 'ruby4'
+p $-i
+$-i = "".bak""
+p $-i, ARGF.inplace_mode, $-i.frozen?
+ARGF.inplace_mode = """"
+p $-i
+$-i = nil
+p $-i, ARGF.inplace_mode
+begin; $-i = 1; rescue => e; p e; end
+p $-i
+s = +""x""; $-i = s; s << ""y""; p $-i, $-i.equal?(s), ARGF.inplace_mode.equal?($-i)
+begin; $-i = :sym; rescue => e; p e; end
+o = Object.new; def o.to_str = "".z""; $-i = o; p $-i
+p global_variables.include?(:$-i), defined?($-i)
+begin; ARGF.inplace_mode = 1; rescue => e; p e; end
+ARGF.inplace_mode = "".b""
+p ARGF.inplace_mode.equal?(ARGF.inplace_mode), ARGF.inplace_mode.frozen?
+x = ARGF.inplace_mode; x << ""zz""; p ARGF.inplace_mode
+s = +"".q""; ARGF.inplace_mode = s; s << ""!""; p ARGF.inplace_mode
+", @"
+nil
+"".bak""
+"".bak""
+false
+""""
+nil
+nil
+#<TypeError: no implicit conversion of Integer into String>
+nil
+""x""
+false
+false
+#<TypeError: no implicit conversion of Symbol into String>
+"".z""
+true
+""global-variable""
+#<TypeError: no implicit conversion of Integer into String>
+false
+false
+"".b""
+"".q""
+");
+        }
+
+        /// <summary>
+        /// Kernel#inspect of an object of a library class (here Fiddle::Handle, a RubyObject in C#) is MRI's rb_obj_inspect: its instance
+        /// variables when it has any, else "#<Class:0x...>", and never its #to_s. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Inspect_LibraryObject1() {
+            TestOutput(@"
+require 'ruby4'
+require 'fiddle'
+h = Fiddle::Handle.allocate
+puts h.inspect.sub(/0x\h+/, ""0xX"")
+h.instance_variable_set(:@a, 1)
+h.instance_variable_set(:@b, ""x"")
+puts h.inspect.sub(/0x\h+/, ""0xX"")
+def h.to_s = ""custom""
+puts h.inspect.sub(/0x\h+/, ""0xX""), h.to_s
+p Fiddle::Handle.instance_method(:inspect).owner
+", @"
+#<Fiddle::Handle:0xX>
+#<Fiddle::Handle:0xX @a=1, @b=""x"">
+#<Fiddle::Handle:0xX @a=1, @b=""x"">
+custom
+Kernel
+");
+        }
+
+        /// <summary>
+        /// ARGF.inplace_mode = false and $-i = false turn in-place editing off, as nil does (MRI's RTEST); "" turns it on.
+        /// Expected output is CRuby 4.0's.
+        /// </summary>
+        public void ARGF_InplaceFalse1() {
+            TestOutput(@"
+require 'ruby4'
+ARGF.inplace_mode = "".x""
+p ARGF.inplace_mode
+ARGF.inplace_mode = false
+p ARGF.inplace_mode
+$-i = "".y""
+$-i = false
+p $-i, ARGF.inplace_mode
+ARGF.inplace_mode = """"
+p ARGF.inplace_mode
+", @"
+"".x""
+nil
+nil
+nil
+""""
+");
+        }
+
+        /// <summary>
+        /// $-i in a runtime without argf.rb (as here, without the prelude) holds the extension itself: reading it answers a
+        /// copy, which changing does not change $-i, and false turns it off. Expected output is CRuby 4.0's (with ARGF).
+        /// </summary>
+        public void Global_InplaceCopy1() {
+            TestOutput(@"
+$-i = "".bak""
+v = $-i
+v.replace("".old"")
+p $-i, v.equal?($-i)
+$-i = false
+p $-i
+", @"
+"".bak""
+false
+nil
+");
+        }
+
+        /// <summary>
+        /// A count is an implicit conversion to Integer, which a private #to_int makes too (MRI's NUM2LONG, rb_check_funcall):
+        /// Range#min(n), #max(n), #first(n) and #last(n), Array#min(n), #sample(n), #cycle(n) and String.new(capacity:). An object with no
+        /// #to_int at all is still a TypeError. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void PrivateToInt_Counts1() {
+            TestOutput(@"
+require 'ruby4'
+o = Object.new; class << o; private def to_int = 2; end
+r = (1..5)
+p r.min(o), r.max(o), r.first(o), r.last(o)
+p [3, 1, 2].min(o), [3, 1, 2].sample(o).size, [3, 1].cycle(o).to_a, [3, 1].cycle(o) { }, String.new(capacity: o)
+p((r.min(Object.new) rescue $!.message), o.respond_to?(:to_int))
+", @"
+[1, 2]
+[5, 4]
+[1, 2]
+[4, 5]
+[1, 2]
+2
+[3, 1, 3, 1]
+nil
+""""
+""no implicit conversion of Object into Integer""
+false
+");
+        }
+
+        /// <summary>
+        /// Kernel#warn's uplevel:, Kernel#rand, Random.new's seed and Random#rand take a private #to_int, as the
+        /// implicit conversions behind them (rb_check_funcall) do. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void PrivateToInt_KernelRandom1() {
+            TestOutput(@"
+require 'ruby4'
+o = Object.new; class << o; private def to_int = 2; end
+def Warning.warn(m, **) = print(m.sub(/\A.*?: /, """"))
+warn(""w"", uplevel: o)
+srand(1)
+p rand(o).class, Random.rand(o).class, Random.new(1).rand(o).class
+p Random.new(o).seed, Random.new(o).rand(100) == Random.new(2).rand(100)
+", @"
+w
+Integer
+Integer
+Integer
+2
+true
+");
+        }
+
+        /// <summary>
+        /// String#byteindex and #byterindex offsets, Integer#[] and Struct#values_at take a private #to_int, as
+        /// NUM2LONG and rb_to_int do. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void PrivateToInt_Indices1() {
+            TestOutput(@"
+require 'ruby4'
+o = Object.new; class << o; private def to_int = 2; end
+p ""abcabc"".byteindex(""a"", o), ""abcabc"".byterindex(""a"", o), 6[o]
+S = Struct.new(:a, :b, :c)
+p S.new(1, 2, 3).values_at(o)
+", @"
+3
+0
+1
+[3]
+");
+        }
+
+        /// <summary>
+        /// Array#sample and #shuffle convert what random: answers implicitly (rb_to_int in rb_random_ulong_limited):
+        /// a private #to_int is called, and anything else is a TypeError, not a NoMethodError. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void SampleRandomResult1() {
+            TestOutput(@"
+require 'ruby4'
+o = Object.new; class << o; private def to_int = 2; end
+z = Object.new; class << z; private def to_int = 0; end
+class R; def initialize(v) = @v = v; def rand(*) = @v; end
+p [1, 2, 3].sample(random: R.new(o)), [1, 2, 3].shuffle(random: R.new(z))
+[Object.new, nil, ""1""].each do |v|
+  p(([1, 2, 3].sample(random: R.new(v)) rescue $!), ([1, 2, 3].shuffle(random: R.new(v)) rescue $!))
+end
+", @"
+3
+[2, 3, 1]
+#<TypeError: no implicit conversion of Object into Integer>
+#<TypeError: no implicit conversion of Object into Integer>
+#<TypeError: no implicit conversion of nil into Integer>
+#<TypeError: no implicit conversion of nil into Integer>
+#<TypeError: no implicit conversion of String into Integer>
+#<TypeError: no implicit conversion of String into Integer>
+");
+        }
+
+        /// <summary>
+        /// Enumerator.new's size and Enumerator::Lazy's #take, #drop and #first counts take a private #to_int, as
+        /// NUM2LONG does. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void PrivateToInt_Enumerator1() {
+            TestOutput(@"
+require 'ruby4'
+o = Object.new; class << o; private def to_int = 2; end
+p Enumerator.new(o) { }.size
+l = (1..5).lazy
+p l.take(o).to_a, l.drop(o).to_a, l.first(o)
+", @"
+2
+[1, 2]
+[3, 4, 5]
+[1, 2]
+");
+        }
+
+        /// <summary>
+        /// Process's pids, priorities, rlimit resources and values and spawn's pgroup: take a private #to_int, as
+        /// NUM2PIDT, NUM2INT and rb_to_int do. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void PrivateToInt_Process1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+z = Object.new; class << z; private def to_int = 0; end
+r = Object.new; class << r; private def to_int = Process::RLIMIT_CORE; end
+p Process.getpgid(z) == Process.getpgrp, Process.getsid(z).class, Process.getpriority(Process::PRIO_PROCESS, z).class
+p Process.kill(0, z), (Process.waitpid(z) rescue $!.class)
+p Process.getrlimit(r) == Process.getrlimit(:CORE)
+soft, hard = Process.getrlimit(:CORE)
+s = Object.new; s.define_singleton_method(:to_int) { soft }; s.singleton_class.send(:private, :to_int)
+p Process.setrlimit(r, s, hard), Process.getrlimit(:CORE)[0] == soft
+pid = spawn(""true"", pgroup: z)
+Process.wait(pid)
+p $?.success?
+", @"
+true
+Integer
+Integer
+1
+Errno::ECHILD
+true
+nil
+true
+true
+");
+        }
+
+        /// <summary>
+        /// IO#advise, #pread and #pwrite offsets and IO::Buffer#set_value's value take a private #to_int, as
+        /// NUM2OFFT and rb_to_int do. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void PrivateToInt_IO1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+o = Object.new; class << o; private def to_int = 2; end
+path = File.join(ENV[""TMPDIR""] || ""/tmp"", ""ir_private_to_int_#{$$}"")
+File.write(path, ""abcdef"")
+File.open(path, ""r+"") { |f| p f.advise(:normal, o, o), f.pread(o, o), f.pwrite(""XY"", o) }
+p File.read(path)
+File.delete(path)
+Warning[:experimental] = false
+b = IO::Buffer.new(4)
+b.set_value(:U8, 0, o)
+p b.get_value(:U8, 0)
+", @"
+nil
+""cd""
+2
+""abXYef""
+2
+");
+        }
+
+        /// <summary>
+        /// SystemCallError.new takes a lone argument for the errno only when it is a Fixnum, and reads the errno with NUM2LONG
+        /// (a private #to_int, RangeErrors for what does not fit) and the message's number with NUM2INT, as MRI's syserr_initialize
+        /// does; a plain SystemCallError's #errno is the object given. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void SystemCallErrorArgs1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+o = Object.new; class << o; private def to_int = 2; end
+def t
+  e = yield
+  p [e.class, e.message]
+rescue => e
+  p e
+end
+t { SystemCallError.new(""m"", o) }
+t { SystemCallError.new(""m"", 2.5) }
+t { SystemCallError.new(""m"", 99999.5) }
+p SystemCallError.new(""m"", 99999.5).errno
+t { SystemCallError.new(o) }
+t { SystemCallError.new(2.5) }
+t { SystemCallError.new(2**62) }
+t { SystemCallError.new(""m"", 2**70) }
+t { SystemCallError.new(""m"", 2**40) }
+t { SystemCallError.new(""m"", -2**40) }
+t { SystemCallError.new(""m"", 1e30) }
+t { SystemCallError.new(""m"", -Float::INFINITY) }
+t { SystemCallError.new(""m"", Float::NAN) }
+", @"
+[Errno::ENOENT, ""No such file or directory - m""]
+[Errno::ENOENT, ""No such file or directory - m""]
+[SystemCallError, ""Unknown error 99999 - m""]
+99999.5
+#<TypeError: no implicit conversion of Object into String>
+#<TypeError: no implicit conversion of Float into String>
+#<TypeError: no implicit conversion of Integer into String>
+#<RangeError: bignum too big to convert into 'long'>
+#<RangeError: integer 1099511627776 too big to convert to 'int'>
+#<RangeError: integer -1099511627776 too small to convert to 'int'>
+#<RangeError: float 1e+30 out of range of integer>
+#<RangeError: float -Inf out of range of integer>
+#<RangeError: float NaN out of range of integer>
+");
+        }
+
+        /// <summary>
+        /// Process's pids, priorities and rlimit resources are NUM2PIDT and NUM2INT, whose nil is "no implicit conversion from
+        /// nil to integer" (rb_num2long); getsid(nil) and waitpid's nil flags are the defaults, and true is named by itself, as
+        /// rb_to_int names it. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void ProcessNilIds1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+def t(l) = (p [l, yield] rescue p [l, $!])
+t(:detach) { Process.detach(nil) }
+t(:waitpid_flags) { Process.waitpid(2**30, nil) }
+t(:waitpid) { Process.waitpid(nil) }
+t(:wait) { Process.wait(nil) }
+t(:getrlimit) { Process.getrlimit(nil) }
+t(:getrlimit_t) { Process.getrlimit(true) }
+t(:setrlimit_v) { Process.setrlimit(:CORE, nil) }
+t(:setrlimit_t) { Process.setrlimit(:CORE, true) }
+t(:kill) { Process.kill(0, nil) }
+t(:kill_t) { Process.kill(0, true) }
+t(:kill_o) { Process.kill(0, Object.new) }
+t(:setpgid) { Process.setpgid(nil, 0) }
+t(:getpgid) { Process.getpgid(nil) }
+t(:getsid) { Process.getsid(nil).class }
+t(:getpri) { Process.getpriority(Process::PRIO_PROCESS, nil) }
+t(:getpri_t) { Process.getpriority(true, 0) }
+t(:setpri) { Process.setpriority(Process::PRIO_PROCESS, 0, nil) }
+t(:uid) { Process.uid = true }
+t(:uid_nil) { Process.uid = nil }
+", @"
+[:detach, #<TypeError: no implicit conversion from nil to integer>]
+[:waitpid_flags, #<Errno::ECHILD: No child processes>]
+[:waitpid, #<TypeError: no implicit conversion from nil to integer>]
+[:wait, #<TypeError: no implicit conversion from nil to integer>]
+[:getrlimit, #<TypeError: no implicit conversion from nil to integer>]
+[:getrlimit_t, #<TypeError: no implicit conversion of true into Integer>]
+[:setrlimit_v, #<TypeError: no implicit conversion of nil into Integer>]
+[:setrlimit_t, #<TypeError: no implicit conversion of true into Integer>]
+[:kill, #<TypeError: no implicit conversion from nil to integer>]
+[:kill_t, #<TypeError: no implicit conversion of true into Integer>]
+[:kill_o, #<TypeError: no implicit conversion of Object into Integer>]
+[:setpgid, #<TypeError: no implicit conversion from nil to integer>]
+[:getpgid, #<TypeError: no implicit conversion from nil to integer>]
+[:getsid, Integer]
+[:getpri, #<TypeError: no implicit conversion from nil to integer>]
+[:getpri_t, #<TypeError: no implicit conversion of true into Integer>]
+[:setpri, #<TypeError: no implicit conversion from nil to integer>]
+[:uid, #<TypeError: no implicit conversion of true into Integer>]
+[:uid_nil, #<TypeError: no implicit conversion of nil into Integer>]
+");
+        }
+
+        /// <summary>
+        /// A private #to_int is called by the implicit conversions, and what it answers must be an Integer, as rb_to_int checks:
+        /// anything else is "can't convert X to Integer (X#to_int gives Y)", and a #to_int that answers its receiver is no loop.
+        /// Expected output is CRuby 4.0's.
+        /// </summary>
+        public void PrivateToInt_Results1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+def conv(v) = (o = Object.new; o.define_singleton_method(:to_int) { v }; o.singleton_class.send(:private, :to_int); o)
+def t(l)
+  r = yield
+  puts ""#{l}: #{r.inspect}""
+rescue => e
+  puts ""#{l}: #{e.class}: #{e.message}""
+end
+path = File.join(ENV[""TMPDIR""] || ""/tmp"", ""ir_private_to_int_results_#{$$}"")
+File.write(path, ""abc"")
+f = File.open(path)
+Warning[:experimental] = false
+[1.5, nil].each do |b|
+  t(""advise"") { f.advise(:normal, conv(b)) }
+  t(""pread"") { f.pread(conv(b), 0) }
+  t(""rand"") { rand(conv(b)) }
+  t(""warn"") { warn(""w"", uplevel: conv(b)) }
+  t(""Enumerator.new"") { Enumerator.new(conv(b)) { }.size }
+  t(""spawn"") { Process.wait(spawn(""true"", pgroup: conv(b))) }
+  t(""ldexp"") { Math.ldexp(0.0, conv(b)) }
+  t(""lazy"") { (1..3).lazy.take(conv(b)).force }
+  t(""SystemCallError"") { SystemCallError.new(""x"", conv(b)) }
+  t(""IO::Buffer"") { IO::Buffer.new(4).set_value(:U8, 0, conv(b)) }
+  t(""Random.new"") { Random.new(conv(b)).seed }
+  t(""values_at"") { Struct.new(:a).new(1).values_at(conv(b)) }
+end
+s = Object.new; s.define_singleton_method(:to_int) { s }; s.singleton_class.send(:private, :to_int)
+t(""SystemCallError self"") { SystemCallError.new(""x"", s) }
+f.close
+File.delete(path)
+", @"
+advise: TypeError: can't convert Object to Integer (Object#to_int gives Float)
+pread: TypeError: can't convert Object to Integer (Object#to_int gives Float)
+rand: TypeError: can't convert Object to Integer (Object#to_int gives Float)
+warn: TypeError: can't convert Object to Integer (Object#to_int gives Float)
+Enumerator.new: TypeError: can't convert Object to Integer (Object#to_int gives Float)
+spawn: TypeError: can't convert Object to Integer (Object#to_int gives Float)
+ldexp: TypeError: can't convert Object to Integer (Object#to_int gives Float)
+lazy: TypeError: can't convert Object to Integer (Object#to_int gives Float)
+SystemCallError: TypeError: can't convert Object to Integer (Object#to_int gives Float)
+IO::Buffer: TypeError: can't convert Object to Integer (Object#to_int gives Float)
+Random.new: TypeError: can't convert Object to Integer (Object#to_int gives Float)
+values_at: TypeError: can't convert Object to Integer (Object#to_int gives Float)
+advise: TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+pread: TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+rand: TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+warn: TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+Enumerator.new: TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+spawn: TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+ldexp: TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+lazy: TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+SystemCallError: TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+IO::Buffer: TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+Random.new: TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+values_at: TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+SystemCallError self: TypeError: can't convert Object to Integer (Object#to_int gives Object)
+");
+        }
+
+        /// <summary>
+        /// A private #to_int converts a frozen String as it does an unfrozen one: __ir_responds_to__ looks for the method in the class
+        /// of an object that can have no singleton class too. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void PrivateToInt_FrozenString1() {
+            TestOutput(@"
+require 'ruby4'
+class String; private def to_int = 2; end
+p [1, 2, 3].first(""ab"".freeze), [1, 2, 3].first(+""ab""), [1, 2, 3].sample(""ab"".freeze).size, [1, 2, 3].sample(+""ab"").size
+p ""ab"".respond_to?(:to_int), ""ab"".freeze.respond_to?(:to_int)
+", @"
+[1, 2]
+[1, 2]
+2
+2
+false
+false
+");
+        }
+
+        /// <summary>
+        /// An implicit conversion asks a #respond_to? other than Kernel's, and its false wins over a private #to_int, for a frozen
+        /// String as for an unfrozen one; with Kernel's, the method in any visibility or respond_to_missing? decides (MRI's
+        /// rb_check_funcall). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void PrivateToInt_UserRespondTo1() {
+            TestOutput(@"
+require 'ruby4'
+class String; private def to_int = 1; end
+class String; def respond_to?(m, p = false) = m == :to_int ? false : super; end
+p Integer.try_convert(""ab"".freeze), Integer.try_convert(""cd"")
+p(([1, 2, 3].first(""ab"".freeze) rescue $!), ([1, 2, 3].first(+""ab"") rescue $!))
+o = Object.new; def o.respond_to?(m, p = false) = false; o.singleton_class.class_eval { private def to_int = 2 }
+p(([1, 2, 3].first(o) rescue $!))
+q = Object.new; def q.respond_to_missing?(m, p) = m == :to_int; def q.method_missing(m, *a) = m == :to_int ? 2 : super
+p(([1, 2, 3].first(q) rescue $!), (Integer.try_convert(q) rescue $!))
+r = Object.new; r.singleton_class.class_eval { private def to_int = 2 }
+p [1, 2, 3].first(r), Integer.try_convert(r)
+class PS < String; private def respond_to?(m, p = false) = m == :to_int ? false : super; end
+u = Object.new; u.singleton_class.class_eval { private def respond_to?(m, p = false) = false; private def to_int = 2 }
+p Integer.try_convert(PS.new(""x"").freeze), Integer.try_convert(u), ([1, 2, 3].first(u) rescue $!)
+o1 = Object.new; o1.singleton_class.class_eval { private def respond_to?(m) = m == :to_int ? false : super; private def to_int = 0 }
+o2 = Object.new; o2.singleton_class.class_eval { private def respond_to?(m, priv = false) = priv ? super : false; private def to_int = 3 }
+p Integer.try_convert(o1), Integer.try_convert(o2)
+", @"
+nil
+nil
+#<TypeError: no implicit conversion of String into Integer>
+#<TypeError: no implicit conversion of String into Integer>
+#<TypeError: no implicit conversion of Object into Integer>
+[1, 2]
+2
+[1, 2]
+2
+nil
+nil
+#<TypeError: no implicit conversion of Object into Integer>
+nil
+3
+");
+        }
+
+        /// <summary>
+        /// Struct#values_at works for a struct whose members are named like the helpers it calls (__ir_int_result__, to_a, raise,
+        /// __struct_values__):
+        /// it calls them through names a member cannot take. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Struct_ValuesAtMemberNames1() {
+            TestOutput(@"
+require 'ruby4'
+S = Struct.new(:__ir_int_result__, :__ir_responds_to__, :to_a, :raise)
+s = S.new(1, 2, 3, 4)
+o = Object.new; def o.to_int = 1
+p s.values_at(0), s.values_at(o), s.values_at(-1), s.values_at(1..2)
+p((s.values_at(9) rescue $!), (s.values_at(""x"") rescue $!), (s.values_at(-9) rescue $!))
+V = Struct.new(:__struct_values__, :b)
+p V.new(nil, 2).values_at(0, 1), V.new(5, 6).values_at(-1..)
+W = Struct.new(:a)
+w = W.new(1); j = Object.new; j.define_singleton_method(:to_int) { w.a = 9; 0 }
+k = Object.new; class << k; private def to_int = 0; end
+bo = BasicObject.new; class << bo; private def to_int = 0; end
+n = Object.new; def n.to_int = nil
+p w.values_at(j), W.new(7).values_at(bo), W.new(7).values_at(k..k), (W.new(7).values_at(n..) rescue $!)
+", @"
+[1]
+[2]
+[4]
+[2, 3]
+#<IndexError: offset 9 too large for struct(size:4)>
+#<TypeError: no implicit conversion of String into Integer>
+#<IndexError: offset -9 too small for struct(size:4)>
+[nil, 2]
+[6]
+[9]
+[7]
+[7]
+#<TypeError: can't convert Object to Integer (Object#to_int gives NilClass)>
+");
+        }
+
+        /// <summary>
+        /// Characters of a code page that CRuby's converter leaves undefined, which .NET's tables give a character (a C1
+        /// control, the private use area), are undefined conversions read or written, by String#encode and Encoding::Converter alike,
+        /// and still valid characters (UndefinedConversions). Expected output is CRuby 4.0's, the names compared without their case.
+        /// </summary>
+        public void Encode_UndefinedInCodePage1() {
+            TestOutput(@"
+def t
+  p yield
+rescue Encoding::UndefinedConversionError => e
+  p [e.class, e.error_char.bytes.map { |b| b.to_s(16) }, e.source_encoding_name.upcase, e.destination_encoding_name.upcase]
+end
+[[""IBM720"", ""\x80""], [""macTurkish"", ""\xF5""], [""Shift_JIS"", ""\xF0\x40""], [""GB2312"", ""\xA2\xB0""], [""GBK"", ""\xA2\xA0""], [""EUC-JP"", ""\xA2\xAF""]].each do |name, raw|
+  s = raw.b.force_encoding(name)
+  t { s.valid_encoding? }
+  t { s.encode(""UTF-8"") }
+  t { s.encode(""UTF-8"", undef: :replace, replace: ""?"") }
+  t { Encoding::Converter.new(name, ""UTF-8"").convert(""A"" + s) }
+end
+t { ""\u0080"".encode(""IBM720"") }
+t { """".encode(""macTurkish"", undef: :replace, replace: ""?"") }
+t { ""ا"".encode(""IBM720"").bytes.map { |b| b.to_s(16) } }
+t { """".encode(""Shift_JIS"") }
+t { """".encode(""Windows-31J"").bytes.map { |b| b.to_s(16) } }
+", @"
+true
+[Encoding::UndefinedConversionError, [""80""], ""IBM720"", ""UTF-8""]
+""?""
+[Encoding::UndefinedConversionError, [""80""], ""IBM720"", ""UTF-8""]
+true
+[Encoding::UndefinedConversionError, [""f5""], ""MACTURKISH"", ""UTF-8""]
+""?""
+[Encoding::UndefinedConversionError, [""f5""], ""MACTURKISH"", ""UTF-8""]
+true
+[Encoding::UndefinedConversionError, [""f0"", ""40""], ""SHIFT_JIS"", ""UTF-8""]
+""?""
+[Encoding::UndefinedConversionError, [""f0"", ""40""], ""SHIFT_JIS"", ""UTF-8""]
+true
+[Encoding::UndefinedConversionError, [""a2"", ""b0""], ""GB2312"", ""UTF-8""]
+""?""
+[Encoding::UndefinedConversionError, [""a2"", ""b0""], ""GB2312"", ""UTF-8""]
+true
+[Encoding::UndefinedConversionError, [""a2"", ""a0""], ""GBK"", ""UTF-8""]
+""?""
+[Encoding::UndefinedConversionError, [""a2"", ""a0""], ""GBK"", ""UTF-8""]
+true
+[Encoding::UndefinedConversionError, [""a2"", ""af""], ""EUC-JP"", ""UTF-8""]
+""?""
+[Encoding::UndefinedConversionError, [""a2"", ""af""], ""EUC-JP"", ""UTF-8""]
+[Encoding::UndefinedConversionError, [""c2"", ""80""], ""UTF-8"", ""IBM720""]
+""?""
+[""9f""]
+[Encoding::UndefinedConversionError, [""ee"", ""80"", ""80""], ""UTF-8"", ""SHIFT_JIS""]
+[""f0"", ""40""]
+");
+        }
+
+        /// <summary>
+        /// IO#readline and #gets with a separator and a limit and then a limit alone: the strict to_str conversion asked of
+        /// the method's storage first no longer answers the lenient one asked second (ConversionStorage.GetSite), which was a TypeError
+        /// for the Integer for the rest of the process (TestIO#test_readline_limit_* in some orders). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void IO_ReadlineStorageConversions1() {
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+path = File.join(Dir.tmpdir, ""ir-storage-#{Process.pid}.txt"")
+File.write(path, ""#"" * 10 + ""\n"" + ""#"" * 10)
+begin
+  p(File.open(path) { |g| [g.readline(""\n"", 3), g.readline(4)] })
+  p(File.open(path) { |g| [g.gets(""\n"", 3), g.gets(4)] })
+  p(File.open(path) { |g| [g.readline(4), g.readline(""\n"", 3)] })
+ensure
+  File.delete(path)
+end
+", @"
+[""###"", ""####""]
+[""###"", ""####""]
+[""####"", ""###""]
+");
+        }
+
+        /// <summary>
+        /// rb_obj_dig asks an element without #dig as rb_check_funcall does: a respond_to? of its own with (name, true), else the
+        /// method in any visibility (a private #dig is called), else respond_to_missing?(name, true) once (check_funcall_missing).
+        /// Array#dig, Hash#dig and Struct#dig alike. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Dig_RespondToMissingAsked1() {
+            TestOutput(@"
+require 'ruby4'
+class P
+  def method_missing(n, *a) = [:mm, n, a]
+  def respond_to_missing?(n, all) = (puts ""rtm(#{n.inspect}, #{all})""; all)
+end
+p [P.new].dig(0, :k)
+p({a: P.new}.dig(:a, :k))
+S = Struct.new(:x)
+p S.new(P.new).dig(:x, :k)
+class Q
+  def method_missing(n, *a) = [:mm, n]
+  def respond_to_missing?(n, all) = (puts ""rtm(#{n.inspect}, #{all})""; false)
+end
+p(([Q.new].dig(0, :k) rescue $!))
+class R
+  def respond_to?(n, all = false) = (puts ""rt(#{n.inspect}, #{all})""; false)
+  def dig(*a) = :dig
+end
+p(([R.new].dig(0, :k) rescue $!))
+class T
+  private def dig(*a) = [:private_dig, a]
+end
+p [T.new].dig(0, :k), {a: T.new}.dig(:a, 1, 2)
+p(([Object.new].dig(0, :k) rescue $!))
+", @"
+rtm(:dig, true)
+[:mm, :dig, [:k]]
+rtm(:dig, true)
+[:mm, :dig, [:k]]
+rtm(:dig, true)
+[:mm, :dig, [:k]]
+rtm(:dig, true)
+#<TypeError: Q does not have #dig method>
+rt(:dig, true)
+#<TypeError: R does not have #dig method>
+[:private_dig, [:k]]
+[:private_dig, [1, 2]]
+#<TypeError: Object does not have #dig method>
+");
+        }
+
+        /// <summary>
+        /// Warning[:performance]: MRI warns when one of the core methods its instructions inline loses its original entry - by
+        /// undef, remove_method, define_method, def or a new visibility - once, before 'method redefined' (rb_vm_check_redefinition_opt_method):
+        /// the definition after an undef replaces nothing original and says nothing. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Kernel_OptimizedMethodRedefinition1() {
+            TestOutput(@"
+def Warning.warn(message, category: nil) = print(""#{category}: #{message.sub(/\A.*?warning: /, """")}"")
+Warning[:performance] = true
+class Integer
+  undef +
+  def +(x) = 1
+end
+class Float
+  remove_method :-
+end
+class String
+  define_method(:size) { 1 }
+end
+class NilClass
+  private :nil?
+end
+class Array
+  def max = 1
+end
+", @"
+performance: Redefining 'Integer#+' disables interpreter and JIT optimizations
+performance: Redefining 'Float#-' disables interpreter and JIT optimizations
+performance: Redefining 'String#size' disables interpreter and JIT optimizations
+: method redefined; discarding old size
+performance: Redefining 'NilClass#nil?' disables interpreter and JIT optimizations
+performance: Redefining 'Array#max' disables interpreter and JIT optimizations
+: method redefined; discarding old max
+", 0, 1);
+        }
+
+        /// <summary>
+        /// The methods whose loss CRuby's Warning[:performance] reports, by class, as CRuby 4.0 has them: more than its instructions
+        /// inline (String#%, Array#-, Integer#size), some defined in IronRuby's prelude (String#-@, Hash#<), and not Proc#>> or
+        /// String#include?. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Kernel_OptimizedMethodTable1() {
+            TestOutput(@"
+require 'ruby4'
+def Warning.warn(message, category: nil) = print(message.sub(/\A.*?warning: /, """"))
+Warning[:performance] = true
+[[String, :%], [Array, :-], [String, :-@], [Hash, :<], [NilClass, :=~], [Proc, :>>], [String, :include?], [Integer, :size]].each do |k, m|
+  k.send(:remove_method, m)
+end
+", @"
+Redefining 'String#%' disables interpreter and JIT optimizations
+Redefining 'Array#-' disables interpreter and JIT optimizations
+Redefining 'String#-@' disables interpreter and JIT optimizations
+Redefining 'Hash#<' disables interpreter and JIT optimizations
+Redefining 'NilClass#=~' disables interpreter and JIT optimizations
+Redefining 'Integer#size' disables interpreter and JIT optimizations
+");
+        }
+
+        /// <summary>
+        /// A Symbol#to_proc Proc called with a splat whose only element is a ruby2_keywords hash hands that hash
+        /// to the method as a plain Hash (a copy), as MRI's symbol proc does; one passed positionally stays the caller's,
+        /// still marked. The splat goes through the generic dispatcher with IR_SYMBOL_PROC_SITES on or off.
+        /// </summary>
+        public void SymbolProc_SplatKeywordReceiver1() {
+            TestOutput(@"
+require 'ruby4'
+class C; def m(*a, **k) = [a, k]; def r(x) = Hash.ruby2_keywords_hash?(x); end
+o = C.new
+h = Hash.ruby2_keywords_hash({k: 1})
+pr = :itself.to_proc
+q = ->(x) { Hash.ruby2_keywords_hash?(x) }
+r = pr.call(*[h])
+p Hash.ruby2_keywords_hash?(h), q.(r), r.equal?(h)
+h2 = Hash.ruby2_keywords_hash({k: 1})
+r2 = pr.call(h2)
+p Hash.ruby2_keywords_hash?(h2), q.(r2), r2.equal?(h2)
+p q.(pr.call(k: 1)), q.(pr.call(*[], k: 1)), q.(pr.call(**{k: 2})), q.(pr.call(*[], **{k: 2}))
+p q.(pr.(*[h])), q.(pr[*[h]]), q.(pr.yield(*[h]))
+ruby2_keywords def fw(*args) = :itself.to_proc.call(*args)
+p q.(fw(k: 4))
+p :m.to_proc.call(o, *[h]), :m.to_proc.call(o, *[1, h]), :m.to_proc.(o, *[h]), :m.to_proc.call(*[o, h])
+ruby2_keywords def fw3(*args) = :m.to_proc.call(*args)
+p fw3(o, k: 6), fw3(o, 1, k: 7)
+p :r.to_proc.call(o, *[h]), :r.to_proc.call(*[o, h])
+p [[o, h]].map { |a| :m.to_proc.call(*a) }
+", @"
+true
+false
+false
+true
+true
+true
+false
+false
+false
+false
+false
+false
+false
+false
+[[], {k: 1}]
+[[1], {k: 1}]
+[[], {k: 1}]
+[[], {k: 1}]
+[[], {k: 6}]
+[[1], {k: 7}]
+false
+false
+[[[], {k: 1}]]
+");
+        }
+
+        /// <summary>
+        /// TracePoint#enable(target:) with a method made by define_method traces its :call and :return and its block's events. MRI hooks
+        /// :call and :return on the method's definition: an alias of it is traced, another method defined with the same Proc is not.
+        /// A Proc target has block events only, so one wanting :call alone can enable no hook.
+        /// </summary>
+        public void TracePoint_BlockMethodTarget1() {
+            TestOutput(@"
+require 'ruby4'
+ev = []
+obj = Object.new
+obj.define_singleton_method(:foo) { 1 }
+bm = obj.method(:foo)
+tp1 = TracePoint.new(:return) { ev << :tp1 }
+tp2 = TracePoint.new(:return) { ev << :tp2 }
+tp1.enable(target: bm) { tp2.enable(target: bm) { obj.foo } }
+p ev
+ev = []
+rec = ->(tp) { ev << [tp.event, tp.method_id, tp.lineno] }
+a = TracePoint.new(:call, :return, &rec); b = TracePoint.new(:b_call, :b_return, :line, &rec)
+a.enable(target: bm) { b.enable(target: bm) { obj.foo }; obj.foo }
+p ev
+blk = Proc.new {}
+o = Object.new
+o.define_singleton_method(:one, &blk); o.define_singleton_method(:two, &blk)
+ev = []
+t1 = TracePoint.new(:call, :return, &rec); t2 = TracePoint.new(:call, :return, &rec)
+t1.enable(target: o.method(:one)) { o.one; o.two }
+p ev; ev = []
+t1.enable(target: o.method(:one)) { o.one; t2.enable(target: o.method(:two)) { o.two }; o.two; o.one }
+p ev; ev = []
+class << o; alias three one; end
+t1.enable(target: o.method(:one)) { o.three }
+p ev; ev = []
+t1.enable(target: o.method(:three)) { o.one }
+p ev; ev = []
+p (begin; TracePoint.new(:call) {}.enable(target: blk) {}; rescue => e; e; end)
+", @"
+[:tp2, :tp1]
+[[:call, :foo, 5], [:b_call, :foo, 5], [:line, :foo, 5], [:b_return, :foo, 5], [:return, :foo, 5], [:call, :foo, 5], [:return, :foo, 5]]
+[[:call, :one, 16], [:return, :one, 16]]
+[[:call, :one, 16], [:return, :one, 16], [:call, :two, 16], [:return, :two, 16], [:call, :one, 16], [:return, :one, 16]]
+[[:call, :one, 16], [:return, :one, 16]]
+[[:call, :one, 16], [:return, :one, 16]]
+#<ArgumentError: can not enable any hooks>
+");
+        }
+
+        /// <summary>
+        /// A library method left by an exception (a raise in it, a throw through it, a break out of its block) reports :c_return
+        /// with nil, as MRI does when it pops the C frame; a normal return reports its value.
+        /// </summary>
+        public void TracePoint_CReturnOnException1() {
+            TestOutput(@"
+ev = []
+ids = [:each, :throw, :catch, :const_missing, :+, :map, :fetch]
+tp = TracePoint.new(:c_call, :c_return) { |t| ev << [t.event, t.method_id, (t.event == :c_return ? t.return_value : nil)].compact if ids.include?(t.method_id) }
+tp.enable do
+  catch(:t) { [2].each { throw :t } }
+  (C::Nope rescue nil)
+  (""a"" + 1 rescue nil)
+  [1].each { break }
+  [1].map { |x| x + 1 }
+  ({}.fetch(:k) rescue nil)
+end
+ev.each { |e| p e }
+", @"
+[:c_call, :catch]
+[:c_call, :each]
+[:c_call, :throw]
+[:c_return, :throw]
+[:c_return, :each]
+[:c_return, :catch]
+[:c_call, :const_missing]
+[:c_return, :const_missing]
+[:c_call, :+]
+[:c_return, :+]
+[:c_call, :each]
+[:c_return, :each]
+[:c_call, :map]
+[:c_call, :+]
+[:c_return, :+, 2]
+[:c_return, :map, [2]]
+[:c_call, :fetch]
+[:c_return, :fetch]
+");
+        }
+
+        /// <summary>
+        /// A call no method answers reports :c_call and :c_return of BasicObject#method_missing, a C function in MRI, for a
+        /// variable-like call, a call with a receiver, and super from a method_missing of its own; the override itself is a Ruby
+        /// method and reports nothing of the kind.
+        /// </summary>
+        public void TracePoint_DefaultMethodMissing1() {
+            TestOutput(@"
+class C
+  def method_missing(name, *) = name == :mine ? :handled : super
+  def respond_to_missing?(*) = true
+end
+ev = []
+tp = TracePoint.new(:c_call, :c_return) { |t| ev << [t.event, t.method_id, t.defined_class] if t.method_id == :method_missing }
+o = C.new
+probe = ->(label, &code) { ev.clear; tp.enable(&code); p label, ev }
+probe.(:variable) { missing_one rescue nil }
+probe.(:receiver) { Object.new.foo rescue nil }
+probe.(:handled) { o.mine }
+probe.(:super) { o.other rescue nil }
+", @"
+:variable
+[[:c_call, :method_missing, BasicObject], [:c_return, :method_missing, BasicObject]]
+:receiver
+[[:c_call, :method_missing, BasicObject], [:c_return, :method_missing, BasicObject]]
+:handled
+[]
+:super
+[[:c_call, :method_missing, BasicObject], [:c_return, :method_missing, BasicObject]]
+");
+        }
+
+        /// <summary>
+        /// super into a library method reports :c_call and :c_return, as a call of it does: Array#size from a subclass's size,
+        /// and BasicObject#method_missing from an override's super.
+        /// </summary>
+        public void TracePoint_SuperIntoLibrary1() {
+            TestOutput(@"
+class C
+  def method_missing(name, *a) = super(name, *a)
+end
+class D < Array
+  def size = super
+end
+ev = []
+tp = TracePoint.new(:c_call, :c_return) { |t| ev << [t.event, t.method_id, t.defined_class] if [:method_missing, :size].include?(t.method_id) }
+tp.enable do
+  (C.new.other rescue nil)
+  D.new.size
+end
+ev.each { |e| p e }
+", @"
+[:c_call, :method_missing, BasicObject]
+[:c_return, :method_missing, BasicObject]
+[:c_call, :size, Array]
+[:c_return, :size, Array]
+");
+        }
+
+        /// <summary>
+        /// Warning[:performance]'s warning about displacing an optimized core method is decided under the class hierarchy lock and given
+        /// to Warning.warn once the lock is let go of: an override of Warning.warn may run any Ruby code, and one that waited for another
+        /// thread to define a method blocked both while the lock was held (its joins timed out and it printed nothing). For a def, a
+        /// remove_method and a visibility change. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Kernel_OptimizedMethodWarningOutsideLock1() {
+            TestOutput(@"
+Warning[:performance] = true
+def Warning.warn(message, category: nil)
+  t = Thread.new { Class.new { def x = 1 }; :defined }
+  print ""#{category}: #{message.sub(/\A.*?warning: /, """")}"" if t.join(10)
+  puts ""joined: #{t.value}"" if t.join(10)
+end
+class Integer
+  def +(x) = 1
+end
+class Float; remove_method :-; end
+class NilClass; private :nil?; end
+puts :end
+", @"
+performance: Redefining 'Integer#+' disables interpreter and JIT optimizations
+joined: defined
+: method redefined; discarding old +
+joined: defined
+performance: Redefining 'Float#-' disables interpreter and JIT optimizations
+joined: defined
+performance: Redefining 'NilClass#nil?' disables interpreter and JIT optimizations
+joined: defined
+end
+");
+        }
+
+        /// <summary>
+        /// A begin/rescue whose value the method or block returns (IR_RESCUE_TAIL_RETURN): the value is returned once the statements
+        /// are marked as run to their end, so the rescue's finally restores nothing on a run that raises nothing. $! after it, inside
+        /// an outer rescue clause, with `rescue => e' entered, an explicit return, a throw through it and a block's.
+        /// </summary>
+        public void Method_RescueTailReturn1() {
+            TestOutput(@"
+def errinfo = $!&.message
+def tail_rescue(x) begin; x + 1; rescue StandardError; 0; end end
+def tail_e(x) begin; x == 1 ? raise(""te"") : x; rescue => e; [e.message, errinfo]; end end
+def tail_explicit(x) begin; return [:ret, errinfo] if x.odd?; x; rescue; 0; end end
+def tail_throw(x) begin; throw :tt, [:thrown, errinfo] if x.odd?; x; rescue; 0; end end
+r = []
+200.times do |i|
+  a = [tail_rescue(i % 2), errinfo]
+  b = begin; raise ""outer""; rescue; [tail_rescue(i % 2), tail_e(i % 2), tail_explicit(i % 2), errinfo]; end
+  c = [catch(:tt) { tail_throw(i % 2) }, [i % 2].map { |v| begin; v.odd? ? raise(""blk"") : v; rescue; [:blk, errinfo]; end }, errinfo]
+  r << [a, b, c] unless r.include?([a, b, c])
+end
+r.each { |x| p x }
+", @"
+[[1, nil], [1, 0, 0, ""outer""], [0, [0], nil]]
+[[2, nil], [2, [""te"", ""te""], [:ret, ""outer""], ""outer""], [[:thrown, nil], [[:blk, ""blk""]], nil]]
+");
+        }
+
+        /// <summary>
+        /// `a != b' of two Symbols or two Floats is bound as the negated builtin `==' (IR_NEQ_SYMBOL_FLOAT), as it is for nil, booleans,
+        /// plain objects, Integers and Strings: one rule rather than BasicObject#!= and a second dispatch. Mixed arguments, NaN and
+        /// -0.0, Symbol#== redefined and put back, Float#!= defined and removed.
+        /// </summary>
+        public void Dispatch_NotEqualsSymbolFloat1() {
+            TestOutput(@"
+$VERBOSE = nil
+def ne(a, b) = a != b
+syms = [:a, :b]; fls = [1.5, -0.0, 0.0, (0.0 / 0.0)]
+r = []
+300.times do
+  x = [ne(:a, :a), ne(:a, :b), ne(:a, ""a""), ne(:a, nil), ne(1.5, 1.5), ne(-0.0, 0.0), ne((0.0 / 0.0), (0.0 / 0.0)), ne(1.0, 1), ne(1.5, 3r/2), ne(2.5, nil),
+       syms.map { |s| s != :a }, fls.map { |f| f != 0.0 }]
+  r << x unless r.include?(x)
+end
+class Symbol; alias_method :__orig_eq, :==; def ==(o) = true; end
+r << [ne(:a, :b), syms.map { |s| s != :z }]
+class Symbol; alias_method :==, :__orig_eq; end
+class Float; def !=(o) = :float_neq; end
+r << [ne(1.5, 2.5), fls.map { |f| f != 1.5 }]
+class Float; remove_method :!=; end
+r << [ne(1.5, 2.5), ne(:a, :b)]
+r.each { |x| p x }
+", @"
+[false, true, true, true, false, false, true, false, false, true, [false, true], [true, false, false, true]]
+[false, [false, false]]
+[:float_neq, [:float_neq, :float_neq, :float_neq, :float_neq]]
+[true, true]
+");
+        }
+
+        /// <summary>
+        /// A conversion method that answers the wrong kind of object is named by the class of its answer, "gives NilClass", "gives
+        /// TrueClass", as CRuby 4.0 does (rb_obj_class) - Kernel#Integer's #to_i and the prelude's #to_int conversions said "gives
+        /// nil" and "gives true", which only a "no implicit conversion of nil" message says.
+        /// </summary>
+        public void Conversion_GivesClassName1() {
+            TestOutput(@"
+require 'ruby4'
+def m = (yield rescue ""#{$!.class}: #{$!.message}"")
+mk = ->(meth, v) { o = Object.new; o.define_singleton_method(meth) { v }; o }
+[nil, true, false].each do |v|
+  i = mk.(:to_int, v); ii = mk.(:to_i, v)
+  puts m { Integer(ii) }, m { [3, 1].min(i) }, m { [1, 2].first(i) }, m { [1, 2].fetch(i) }, m { Integer.try_convert(i) }
+end
+", @"
+TypeError: can't convert Object to Integer (Object#to_i gives NilClass)
+TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+TypeError: can't convert Object to Integer (Object#to_int gives NilClass)
+
+TypeError: can't convert Object to Integer (Object#to_i gives TrueClass)
+TypeError: can't convert Object to Integer (Object#to_int gives TrueClass)
+TypeError: can't convert Object to Integer (Object#to_int gives TrueClass)
+TypeError: can't convert Object to Integer (Object#to_int gives TrueClass)
+TypeError: can't convert Object to Integer (Object#to_int gives TrueClass)
+TypeError: can't convert Object to Integer (Object#to_i gives FalseClass)
+TypeError: can't convert Object to Integer (Object#to_int gives FalseClass)
+TypeError: can't convert Object to Integer (Object#to_int gives FalseClass)
+TypeError: can't convert Object to Integer (Object#to_int gives FalseClass)
+TypeError: can't convert Object to Integer (Object#to_int gives FalseClass)
 ");
         }
     }

@@ -112,7 +112,7 @@ module Puma
       @status = :run
     end
 
-    attr_reader :binder, :log_writer, :events, :config, :options, :restart_dir
+    attr_reader(*%i[binder log_writer events config options restart_dir])
 
     # Return stats about the server
     def stats

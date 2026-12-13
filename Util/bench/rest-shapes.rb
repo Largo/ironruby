@@ -31,3 +31,8 @@ class RSS
 end
 t("opt_none", N)  { |n| i = 0; r = 0; while i < n; r += o.opt(i & 7); i += 1; end; r }
 t("opt_rest", N)  { |n| i = 0; r = 0; while i < n; r += o.opt(i & 7, 2, 3); i += 1; end; r }
+# `return a, b' (JitCompiler.IsReturnOfValues), IR_JIT_RETURN_VALUES=0 the off arm
+class RSS
+  def two(a) = (return a, a + 1)
+end
+t("return_two", N) { |n| i = 0; r = 0; while i < n; r += o.two(i & 7)[1]; i += 1; end; r }

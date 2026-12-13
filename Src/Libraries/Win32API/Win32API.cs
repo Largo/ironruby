@@ -170,16 +170,21 @@ namespace IronRuby.StandardLibrary.Win32API {
 #region Ruby API
 
         [RubyConstructor]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static Win32API/*!*/ Create(RubyClass/*!*/ self,
             [DefaultProtocol, NotNull]MutableString/*!*/ libraryName, 
             [DefaultProtocol, NotNull]MutableString/*!*/ functionName, 
             [DefaultProtocol, NotNull]MutableString/*!*/ parameterTypes, 
             [DefaultProtocol, NotNull]MutableString/*!*/ returnType) {
 
-            return Reinitialize(new Win32API(self), libraryName, functionName, parameterTypes, returnType);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            Win32API kept = Reinitialize(new Win32API(self), libraryName, functionName, parameterTypes, returnType);
+            GC.KeepAlive(self);
+            return kept;
         }
 
         [RubyConstructor]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static Win32API/*!*/ Create(RubyClass/*!*/ self,
             [DefaultProtocol, NotNull]MutableString/*!*/ libraryName,
             [DefaultProtocol, NotNull]MutableString/*!*/ functionName,
@@ -188,10 +193,14 @@ namespace IronRuby.StandardLibrary.Win32API {
             RubySymbol callingConvention) {
 
             Debug.Assert(callingConvention.ToString() == "stdcall");
-            return Reinitialize(new Win32API(self), libraryName, functionName, parameterTypes, returnType);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            Win32API kept = Reinitialize(new Win32API(self), libraryName, functionName, parameterTypes, returnType);
+            GC.KeepAlive(self);
+            return kept;
         }
 
         [RubyConstructor]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static Win32API/*!*/ Create(
             ConversionStorage<MutableString>/*!*/ toStr, 
             RubyClass/*!*/ self,
@@ -200,7 +209,10 @@ namespace IronRuby.StandardLibrary.Win32API {
             [NotNull]IList/*!*/ parameterTypes,
             [DefaultProtocol, NotNull]MutableString/*!*/ returnType) {
 
-            return Reinitialize(toStr, new Win32API(self), libraryName, functionName, parameterTypes, returnType);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            Win32API kept = Reinitialize(toStr, new Win32API(self), libraryName, functionName, parameterTypes, returnType);
+            GC.KeepAlive(toStr);
+            return kept;
         }
 
         [RubyMethod("initialize", RubyMethodAttributes.PrivateInstance)]

@@ -166,10 +166,12 @@ invalid definition is a build error (`IRGEN001`). To read what was generated, bu
 | `Src/Ruby/Compiler/ReflectionCache.Generated.cs` | `ClassInitGenerator /refcache` (README) | a method marked `[Emitted]` (called from generated code via `Methods.X`) is added or changed |
 | `Src/Prism/Generated/*` | `cd Src/Prism && ruby generate.rb` | the pinned prism changes (CI regenerates them) |
 | `Src/Libraries/Builtins/InternalMethods.Generated.cs` | `Util/gen-internal-methods.rb` | |
+| `Src/Ruby/Runtime/Calls/LibraryDispatcher.Generated.cs`, `MethodDispatcher.Generated.cs` | `ruby Util/gen-dispatchers.rb` (`--check` only says whether they are current) | a dispatcher's shape or an arity limit changes: MaxLibraryArity is the script's `MAX_LIBRARY_ARITY`, MaxPrecompiledArity a `/*$$*/` constant in MethodDispatcher.Generated.cs, whose templates are in the file |
 | `Src/Ruby/Builtins/UnicodeProperties.Generated.cs` | `Util/gen-unicode-properties.rb` | |
 | `Src/Ruby/Runtime/Utf8MacTables.Generated.cs` | `Util/gen-utf8-mac.rb` (with CRuby) | the oracle CRuby's UTF8-MAC converters change |
 | `Src/Ruby/Builtins/InspectPrintable.Generated.cs` | `Util/gen-inspect-printable.rb` (with CRuby) | the oracle CRuby's Onigmo ctype tables change |
 | `Src/Ruby/Builtins/CaseFoldGroups.Generated.cs` | `Util/gen-case-fold-groups.rb` (with CRuby) | the oracle CRuby's case folding (its Unicode version) changes |
+| `Src/Ruby/Builtins/UndefinedConversions.Generated.cs` | `Util/gen-undefined-conversions.rb` (with CRuby) | the oracle CRuby's converters to UTF-8 (its transcoder tables) change |
 | `*/AotSubclasses.Generated.cs` | `Util/aot/gen-subclasses.rb` | a library class is added |
 | `Src/Libraries/Rbs/RbsNodes.Generated.cs` | `Src/Libraries/Rbs/generate.rb` | |
 

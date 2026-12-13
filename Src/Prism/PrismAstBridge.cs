@@ -83,6 +83,8 @@ namespace IronRuby.Prism {
 
         // IR_EAGER_DEF_BODIES=1 maps every method body at parse time, as before lazy mapping (for measuring it)
         private static readonly bool _EagerDefBodies = Environment.GetEnvironmentVariable("IR_EAGER_DEF_BODIES") == "1";
+        // IR_BLOCK_KEYWORDS=0: a block with keywords takes the general lowering, as before BlockDispatcherKeywords
+        private static readonly bool BlockKeywordsEnabled = Environment.GetEnvironmentVariable("IR_BLOCK_KEYWORDS") != "0";
 
         // eval in an isolated proc: the outer locals it may not use (RubyCompilerOptions.IsolatedLocalNames)
         private ICollection<string> _isolatedLocalNames;
@@ -124,7 +126,7 @@ namespace IronRuby.Prism {
                     code.Length <= EvalAstCache.MaxCodeLength && sourceUnit.LanguageContext is RubyContext evalContext) {
                     cache = evalContext.EvalAstCache ??= new EvalAstCache();
                     key = EvalAstCache.MakeKey(code, sourceUnit.Path, options.InitialLocation.Line, evalOutsideMethod,
-                        options.EvalSourceEncoding, options.LocalNames);
+                        evalContext.Verbose is bool verbose && verbose, options.EvalSourceEncoding, options.LocalNames);
                     SourceUnitTree cached = cache.Get(key);
                     if (cached != null) {
                         return cached;
@@ -203,7 +205,9 @@ namespace IronRuby.Prism {
                 // from its bytes. Re-encode those as UTF-8 to recover the original byte sequence,
                 // but tell prism to interpret that sequence as ASCII-8BIT. Using BinaryEncoding
                 // itself would reject every character above U+00FF before prism sees it.
-                if (evalSourceEncoding == RubyEncoding.Binary) {
+                // A US-ASCII one too: its bytes are read as UTF-8 as well (RubyContext.SourceDefaultEncoding), and
+                // prism reports one above 0x7F, as MRI does, where US-ASCII could not encode the character back.
+                if (evalSourceEncoding == RubyEncoding.Binary || evalSourceEncoding == RubyEncoding.Ascii) {
                     sourceEncoding = RubyEncoding.UTF8;
                     encodingName = evalSourceEncoding.Name;
                 } else {
@@ -237,10 +241,11 @@ namespace IronRuby.Prism {
             // Coverage measures: its walk of the tree wants every body.
             bool deferBodies = !isEval && context != null && context.Coverage == null && !_EagerDefBodies;
 
-            // A UTF-8 source may hold bytes that are not UTF-8, read in as escapes (see
-            // RubyContext.GetSourceReader); the escaping encoding gives prism those bytes back.
+            // A source may hold bytes that are not of its encoding, read in as escapes (see RubyContext.ReadSource, and a
+            // String's characters for an eval); the escaping encoding gives prism those bytes back, and prism reports them
+            // as MRI does. (A dummy encoding's escaping one is BINARY, which would refuse the characters above U+00FF.)
             PrismParseResult result = PrismParser.Parse(code, path, startLine <= 0 ? 1 : startLine, outerLocalNames,
-                frozenStringLiteral, sourceEncoding == RubyEncoding.UTF8 ? sourceEncoding.EscapingEncoding : sourceEncoding.Encoding,
+                frozenStringLiteral, sourceEncoding.IsDummy ? sourceEncoding.Encoding : sourceEncoding.EscapingEncoding,
                 encodingName, commandLine, mainScript, evalSourceEncoding != null && declaredEncodingName == null, deferBodies);
 
             // An eval'd string without a magic comment is in the string's own encoding, which its
@@ -775,22 +780,24 @@ namespace IronRuby.Prism {
                     return StatementsAsExpression(embedded.Statements, span);
 
                 case Pm.RegularExpressionNode regex: {
-                    WarnRegexp(regex.Unescaped, span);
                     var encoding = RegexLiteralEncoding(regex);
+                    WarnRegexp(regex.Unescaped, RegexOptions(regex), encoding, span);
                     return new RegularExpression(
                         new List<Expression> { new StringLiteral(LiteralValue(regex.Unescaped, encoding), encoding, span) },
                         RegexOptions(regex), false, span);
                 }
                 case Pm.MatchLastLineNode matchLast: {
-                    WarnRegexp(matchLast.Unescaped, span);
                     var encoding = RegexLiteralEncoding(matchLast);
+                    WarnRegexp(matchLast.Unescaped, RegexOptions(matchLast), encoding, span);
                     return new RegularExpression(
                         new List<Expression> { new StringLiteral(LiteralValue(matchLast.Unescaped, encoding), encoding, span) },
                         RegexOptions(matchLast), true, span);
                 }
                 case Pm.InterpolatedRegularExpressionNode interpRegex:
+                    WarnFoldedRegexp(interpRegex, interpRegex.Parts, RegexOptions(interpRegex), span);
                     return new RegularExpression(RegexParts(interpRegex.Parts, RegexOptions(interpRegex)), RegexOptions(interpRegex), span);
                 case Pm.InterpolatedMatchLastLineNode interpMatchLast:
+                    WarnFoldedRegexp(interpMatchLast, interpMatchLast.Parts, RegexOptions(interpMatchLast), span);
                     return new RegularExpression(RegexParts(interpMatchLast.Parts, RegexOptions(interpMatchLast)), RegexOptions(interpMatchLast), true, span);
 
                 case Pm.CallNode call: {
@@ -1265,38 +1272,85 @@ namespace IronRuby.Prism {
         /// MRI compiles a regexp literal along with the code around it, so Onigmo's warnings about
         /// the pattern come when the file is compiled, whether or not the literal is ever reached.
         /// </summary>
-        private void WarnRegexp(byte[]/*!*/ pattern, SourceSpan span) {
+        private void WarnRegexp(byte[]/*!*/ pattern, RubyRegexOptions options, RubyEncoding/*!*/ encoding, SourceSpan span) {
             if (_errorSink == null || _sourceUnit == null) {
                 return;
             }
             string text = System.Text.Encoding.UTF8.GetString(pattern);
-            if (!MayHaveNestedQuantifier(text)) {
+            // The warnings only $VERBOSE shows (a duplicated range in a class, an unknown escape) are not looked for
+            // without it; with it every literal is checked.
+            bool verbose = _sourceUnit.LanguageContext is RubyContext context && context.Verbose is bool b && b;
+            if (!verbose && !MayWarnAboutRegexp(text)) {
                 return;
             }
-            var warnings = RegexpTransformer.GetWarnings(text);
+            var warnings = RubyRegex.GetLiteralWarnings(pattern, encoding, options);
             if (warnings != null) {
                 foreach (var warning in warnings) {
-                    Report(warning + ": /" + text + "/", span, Errors.RuntimeWarning, Severity.Warning);
+                    Report(RubyRegex.FormatWarning(warning.Message, RubyRegex.PreprocessForWarning(pattern, encoding,
+                        (options & RubyRegexOptions.Extended) != 0), encoding), span,
+                        warning.IsVerbose ? Errors.RuntimeVerboseWarning : Errors.RuntimeWarning, Severity.Warning);
                 }
             }
         }
 
         /// <summary>
-        /// The only warnings RegexpTransformer reports are about a quantifier applied directly to
-        /// another (`a**`, `a{2}*`, `a*{0,1}`), which needs two quantifier characters in a row. Whitespace
-        /// or a comment may sit between them in extended mode, so a pattern with either is always checked.
+        /// Whether RegexpTransformer may warn about the pattern, which is only looked at further if so: a quantifier
+        /// applied to another, directly (`a**`, `a{2}*`, `a*{0,1}`) or through a (?:...) group (`(?:a?)?`), needs two
+        /// quantifier characters in a row or a ')' and a quantifier; a '-' it warns about is the second in a class or
+        /// stands next to `&&`; a ']' without escape is outside a class or opens one (`[]a]`); \p is not followed by '{',
+        /// \g or \k by a name. Whitespace or a comment
+        /// may sit anywhere in extended mode, so a pattern with either is always checked. (The warnings only $VERBOSE
+        /// shows are not looked for here.)
         /// </summary>
-        private static bool MayHaveNestedQuantifier(string/*!*/ pattern) {
+        private static bool MayWarnAboutRegexp(string/*!*/ pattern) {
+            int depth = 0;
+            int hyphens = 0;
             for (int i = 0; i < pattern.Length; i++) {
                 char c = pattern[i];
+                char d = (i + 1 < pattern.Length) ? pattern[i + 1] : '\0';
+                if (c == '\\') {
+                    // \p without '{', \g or \k without a name: Onigmo reads the letter, after a warning
+                    char e = (i + 2 < pattern.Length) ? pattern[i + 2] : '\0';
+                    if ((d == 'p' || d == 'P') && e != '{' || (d == 'g' || d == 'k') && e != '<' && e != '\'' && e != '\0') {
+                        return true;
+                    }
+                    i++;
+                    continue;
+                }
                 if (c == '#' || Char.IsWhiteSpace(c)) {
                     return true;
                 }
-                if ((c == '?' || c == '*' || c == '+' || c == '}') && i + 1 < pattern.Length) {
-                    char d = pattern[i + 1];
-                    if (d == '?' || d == '*' || d == '+' || d == '{') {
+                if (depth > 0) {
+                    if (c == '[' && d == ':') {
+                        // a POSIX bracket, or a '[' Onigmo warns about and reads as a member
+                        return true;
+                    } else if (c == '[') {
+                        depth++;
+                    } else if (c == ']') {
+                        depth--;
+                    } else if (c == '-' && (++hyphens >= 2 || d == '&' || i > 0 && pattern[i - 1] == '&')) {
                         return true;
                     }
+                    continue;
+                }
+                if (c == '[') {
+                    depth = 1;
+                    hyphens = 0;
+                    if (d == '^') {
+                        i++;
+                        d = (i + 1 < pattern.Length) ? pattern[i + 1] : '\0';
+                    }
+                    if (d == ']') {
+                        return true;
+                    }
+                    continue;
+                }
+                if (c == ']' && i > 0) {
+                    return true;
+                }
+                if ((c == '?' || c == '*' || c == '+' || c == '}' || c == ')') &&
+                    (d == '?' || d == '*' || d == '+' || d == '{')) {
+                    return true;
                 }
             }
             return false;
@@ -1384,6 +1438,30 @@ namespace IronRuby.Prism {
                 result.AddRange(StringParts(new[] { part }));
             }
             return result;
+        }
+
+        /// <summary>
+        /// An interpolated regexp whose parts are all literal text (/a#{"b"}**/) is folded into one pattern that MRI compiles
+        /// along with the file, as it does /ab**/, so Onigmo's warnings about it come then (WarnRegexp), for the folded text.
+        /// One with any other part is made, and warned about, when it is reached.
+        /// </summary>
+        private void WarnFoldedRegexp(Pm.PmNode/*!*/ node, Pm.PmNode/*!*/[]/*!*/ parts, RubyRegexOptions options, SourceSpan span) {
+            if (_errorSink == null) {
+                return;
+            }
+            var pattern = new List<byte>();
+            foreach (var part in parts) {
+                Pm.StringNode text = part as Pm.StringNode;
+                if (text == null && part is Pm.EmbeddedStatementsNode embedded) {
+                    var body = (embedded.Statements as Pm.StatementsNode)?.Body;
+                    text = (body != null && body.Length == 1) ? body[0] as Pm.StringNode : null;
+                }
+                if (text == null) {
+                    return;
+                }
+                pattern.AddRange(text.Unescaped);
+            }
+            WarnRegexp(pattern.ToArray(), options, RegexLiteralEncoding(node), span);
         }
 
         /// <summary>
@@ -2694,6 +2772,7 @@ namespace IronRuby.Prism {
             }
 
             bool keywordsAfterOptionals = false;
+            bool blockKeywords = false;
 
             // keyword arguments: with only mandatory positionals a trailing optional hash
             // is equivalent, so use that (it keeps arity and Method#parameters sane).
@@ -2721,6 +2800,15 @@ namespace IronRuby.Prism {
                     prologue = LowerKeywords(node, optional, true, mandatory, isMethod, span, optionalPositionals);
                     _zsuperArguments = ZSuperArguments(node, positionals);
                     keywordsAfterOptionals = true;
+                } else if (BlockKeywordsEnabled && !isMethod && autoSplat && optional.Count == 0 && unsplat == null &&
+                    node.Posts.Length == 0 && !(node.Block is Pm.BlockParameterNode) && mandatory.Count <= 3 &&
+                    mandatory.TrueForAll(m => m is LocalVariable)) {
+                    // A block with up to three plain positional parameters and keywords: lowered as a method's, onto a
+                    // trailing ?kw?, and bound by a dispatcher of its own (BlockDispatcherKeywords), which knows how many
+                    // arguments a call passed and auto-splats as MRI does. The general lowering below took the arguments
+                    // apart by hand on every call.
+                    prologue = LowerKeywords(node, optional, false, mandatory, false, span, 0);
+                    blockKeywords = true;
                 } else if (optional.Count > 0 || unsplat != null || node.Posts.Length > 0 || autoSplat) {
                     return LowerGeneralParameters(node, autoSplat, isMethod, span, out prologue);
                 } else {
@@ -2775,6 +2863,7 @@ namespace IronRuby.Prism {
             return new Parameters(mandatory.ToArray(), leadingMandatoryCount,
                 optional.Count > 0 ? optional.ToArray() : null, unsplat, blockParam, span) {
                 KeywordsAfterOptionals = keywordsAfterOptionals,
+                BlockKeywords = blockKeywords,
                 ForwardsArguments = node.KeywordRest is Pm.ForwardingParameterNode
             };
         }
@@ -2951,10 +3040,11 @@ namespace IronRuby.Prism {
             // The default stands for "the caller passed no keywords", so it is marked as keyword
             // arguments itself - that is what tells it apart from a Hash passed positionally - and
             // as a hash this call alone holds, which **rest takes over rather than copies. A method
-            // without **rest only ever reads it (the checks and bindings below; `super' passes the
-            // keywords on by name), so it gets the runtime's shared empty one instead of a new hash
-            // per call that omits its keywords.
-            bool readOnly = isMethod && !(node.KeywordRest is Pm.KeywordRestParameterNode);
+            // or block without **rest only ever reads it (the checks and bindings below; `super' passes
+            // a method's keywords on by name, and one in a block passes its method's), so it gets the
+            // runtime's shared empty one instead of a new hash per call that omits its keywords: a
+            // block `{ |x, k: 1| }' given no keywords took 28 ns more for the new hash.
+            bool readOnly = !(node.KeywordRest is Pm.KeywordRestParameterNode);
             optional.Add(new SimpleAssignmentExpression(kwVar,
                 readOnly ? HashConstructor.SharedOmittedKeywords(span) : HashConstructor.OmittedKeywords(span), null, span));
 
@@ -2965,7 +3055,7 @@ namespace IronRuby.Prism {
             // positionally - `m(nil)' - which the separation check below has to refuse.
             if (!isMethod) {
                 prologue.Add(new SimpleAssignmentExpression(kwVar,
-                    HashConstructor.OmittedKeywords(span), "||", span));
+                    readOnly ? HashConstructor.SharedOmittedKeywords(span) : HashConstructor.OmittedKeywords(span), "||", span));
             }
 
             if (strict) {

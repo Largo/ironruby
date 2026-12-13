@@ -618,17 +618,30 @@ class Complex < Numeric
     c.__f_add__(c.__f_mul__(self.real, self.real), c.__f_mul__(self.imaginary, self.imaginary))
   end
 
-  # rb_complex_arg
+  # rb_complex_arg. MRI defines arg, angle and phase (rectangular and rect) with one C function, the same method to
+  # UnboundMethod#==, and names a frame by the name called: a def of each name, made the same method.
   def arg
     ::Math.atan2(self.imaginary, self.real)
   end
-  alias angle arg
-  alias phase arg
+
+  def angle
+    ::Math.atan2(self.imaginary, self.real)
+  end
+
+  def phase
+    ::Math.atan2(self.imaginary, self.real)
+  end
+  __ir_same_method__(:angle, :arg)
+  __ir_same_method__(:phase, :arg)
 
   def rectangular
     [self.real, self.imaginary]
   end
-  alias rect rectangular
+
+  def rect
+    [self.real, self.imaginary]
+  end
+  __ir_same_method__(:rect, :rectangular)
 
   def polar
     [abs, arg]
@@ -745,14 +758,15 @@ class Complex < Numeric
   end
   private :marshal_dump
 
-  def marshal_load(a)
+  # Marshal's compat load (Marshal.cs): a Complex has no marshal_load in MRI.
+  def __ir_marshal_load__(a)
     ::Kernel.raise(::TypeError, "wrong argument type #{a.class} (expected Array)") unless ::Array === a
     if a.size != 2
       ::Kernel.raise(::ArgumentError, "marshaled complex must have an array whose length is 2 but #{a.size}")
     end
     __ir_set_parts__(a[0], a[1])
   end
-  private :marshal_load
+  private :__ir_marshal_load__
 
   # --- conversion: nucomp_convert and the string scanner ------------------------
 
@@ -900,10 +914,7 @@ module Kernel
 end
 
 class Numeric
-  # numeric_to_c
-  def to_c
-    ::Complex.__canonicalize__(self, 0)
-  end
+  # numeric_to_c is Numeric#to_c in C# (Numeric.cs).
 
   # num_imaginary (numeric.c)
   def i
@@ -915,16 +926,29 @@ class Numeric
     ::Complex.__f_mul__(self, self)
   end
 
+  # (arg, angle and phase, rectangular and rect: a def of each name, the same method, as Complex's above)
   def arg
     ::Complex.__negative__(self) ? ::Math::PI : 0
   end
-  alias angle arg
-  alias phase arg
+
+  def angle
+    ::Complex.__negative__(self) ? ::Math::PI : 0
+  end
+
+  def phase
+    ::Complex.__negative__(self) ? ::Math::PI : 0
+  end
+  __ir_same_method__(:angle, :arg)
+  __ir_same_method__(:phase, :arg)
 
   def rectangular
     [self, 0]
   end
-  alias rect rectangular
+
+  def rect
+    [self, 0]
+  end
+  __ir_same_method__(:rect, :rectangular)
 
   def polar
     [abs, arg]
@@ -937,14 +961,24 @@ class Float
     return self if nan?
     ::Complex.__signbit__(self) ? ::Math::PI : 0
   end
-  alias angle arg
-  alias phase arg
+
+  def angle
+    return self if nan?
+    ::Complex.__signbit__(self) ? ::Math::PI : 0
+  end
+
+  def phase
+    return self if nan?
+    ::Complex.__signbit__(self) ? ::Math::PI : 0
+  end
+  __ir_same_method__(:angle, :arg)
+  __ir_same_method__(:phase, :arg)
 end
 
 # String#to_c is C# (MutableStringOps.ToComplex), which comes to Complex.__parse_string__
 # for a number with a Float, Rational or polar part.
 
 class Complex
-  private :__ir_add_slow__, :__ir_sub_slow__, :__ir_mul_slow__, :__ir_div_slow__,
-          :__ir_eqeq_slow__, :__ir_hash_slow__, :__ir_abs_slow__
+  private(*%i[__ir_add_slow__ __ir_sub_slow__ __ir_mul_slow__ __ir_div_slow__
+          __ir_eqeq_slow__ __ir_hash_slow__ __ir_abs_slow__])
 end

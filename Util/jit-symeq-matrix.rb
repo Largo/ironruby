@@ -83,3 +83,55 @@ class SE
   def refined(tk) = tk[:kind] == :on_nl
 end
 t("refined")                             { warm { o.refined(NL) } }
+
+# nil, true and false literals, whose == is identity as a Symbol's is (JitCompiler.LiteralComparisons, IR_JIT_LITERAL_EQ)
+class LE
+  def initialize = (@flag = true)
+  attr_writer :flag
+  def wrap?(opts) = opts[:wrap] != false
+  def is_false(opts) = opts[:wrap] == false
+  def left_false(opts) = false == opts[:wrap]
+  def nil_eq(opts) = opts[:k] == nil
+  def nil_ne(opts) = opts[:k] != nil
+  def true_eq(opts) = opts[:k] == true
+  def ivar_true = @flag == true
+  def equal_nil(opts) = opts[:k].equal?(nil)
+end
+class OwnEqLE
+  def ==(o) = :own
+end
+le = LE.new
+H_T = { wrap: true, k: true }
+H_F = { wrap: false, k: false }
+H_N = {}
+t("!= false")                            { warm { |i| le.wrap?(i.odd? ? H_T : H_F) }; [le.wrap?(H_T), le.wrap?(H_F), le.wrap?(H_N)] }
+t("== false")                            { warm { |i| le.is_false(i.odd? ? H_T : H_F) }; [le.is_false(H_F), le.is_false(H_N)] }
+t("false ==, receiver the literal")      { warm { |i| le.left_false(i.odd? ? H_T : H_F) }; [le.left_false(H_F), le.left_false({ wrap: "x" })] }
+t("== nil")                              { warm { |i| le.nil_eq(i.odd? ? H_T : H_N) }; [le.nil_eq(H_N), le.nil_eq(H_F)] }
+t("!= nil")                              { warm { |i| le.nil_ne(i.odd? ? H_T : H_N) }; [le.nil_ne(H_N), le.nil_ne(H_T)] }
+t("== true")                             { warm { |i| le.true_eq(i.odd? ? H_T : H_F) }; [le.true_eq(H_T), le.true_eq(H_N)] }
+t("@flag == true")                       { warm { le.ivar_true }; le.flag = nil; r = le.ivar_true; le.flag = true; [r, le.ivar_true] }
+t("equal?(nil)")                         { warm { |i| le.equal_nil(i.odd? ? H_T : H_N) }; le.equal_nil(H_N) }
+t("a String on the other side")          { [le.wrap?({ wrap: "false" }), le.nil_eq({ k: "" }), le.true_eq({ k: "true" })] }
+t("an Integer")                          { [le.wrap?({ wrap: 0 }), le.nil_eq({ k: 0 }), le.is_false({ wrap: 0.0 })] }
+t("an object with its own ==")           { [le.wrap?({ wrap: OwnEqLE.new }), le.nil_eq({ k: OwnEqLE.new }), le.true_eq({ k: OwnEqLE.new })] }
+t("a BasicObject")                       { b = BasicObject.new; [le.nil_eq({ k: b }), le.wrap?({ wrap: b })] }
+t("an Array, a Hash")                    { [le.nil_eq({ k: [] }), le.nil_eq({ k: {} }), le.is_false({ wrap: [false] })] }
+class FalseClass
+  alias_method :__orig_eq_le, :==
+  def ==(o) = :false_eq
+end
+t("FalseClass#== redefined")             { [le.wrap?(H_F), le.is_false(H_F), le.left_false(H_F)] }
+class FalseClass
+  alias_method :==, :__orig_eq_le
+end
+t("FalseClass#== restored")              { [le.wrap?(H_F), le.left_false(H_F)] }
+class NilClass
+  alias_method :__orig_eq_le, :==
+  def ==(o) = :nil_eq
+end
+t("NilClass#== redefined")               { [le.nil_eq(H_N), le.nil_ne(H_N), le.equal_nil(H_N)] }
+class NilClass
+  alias_method :==, :__orig_eq_le
+end
+t("NilClass#== restored")                { [le.nil_eq(H_N), le.nil_ne(H_N)] }

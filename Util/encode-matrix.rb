@@ -171,3 +171,38 @@ show("ARG int target   ") { SOURCES["ascii"].dup.encode(1) }
 show("ARG frozen       ") { "abc".freeze.encode!("US-ASCII") }
 show("ARG same enc     ") { SOURCES["invalid"].dup.encode("UTF-8") }
 show("ARG same enc opts") { SOURCES["invalid"].dup.encode("UTF-8", invalid: :replace) }
+
+# --------------------------------------------------------------------------
+# Characters a code page has that CRuby's converter leaves undefined, which .NET's tables give a
+# character of their own (UndefinedConversions): refused read or written, replaced under undef:
+# :replace, and still valid characters of their encoding.
+[["IBM720", [0x80]], ["IBM720", [0x8f, 0x41]], ["macTurkish", [0xf5]], ["Shift_JIS", [0xef, 0x7e]],
+ ["Shift_JIS", [0xf0, 0x40]], ["GB2312", [0xa2, 0xb0]], ["GBK", [0xa2, 0xa0]], ["Windows-1252", [0x81]],
+ ["EUC-JP", [0xa2, 0xaf]], ["Windows-31J", [0x41, 0xf0, 0x40]]].each do |name, bytes|
+  src = in_enc(b(*bytes), name)
+  label = "UNDEF #{name.ljust(12)} #{bytes_of(src)}"
+  show("#{label} valid ") { src.valid_encoding? ? in_enc(b(0x31), "US-ASCII") : nil }
+  show("#{label} utf8  ") { src.encode("UTF-8") }
+  show("#{label} repl  ") { src.encode("UTF-8", undef: :replace) }
+  show("#{label} repl? ") { src.encode("UTF-8", undef: :replace, replace: "?") }
+end
+[["IBM720", "\u0080"], ["macTurkish", ""], ["Shift_JIS", ""], ["GB2312", ""],
+ ["IBM720", "ا"], ["Windows-31J", ""]].each do |name, text|
+  label = "UNDEF to #{name.ljust(12)} #{text.dump}"
+  show("#{label}") { text.encode(name) }
+  show("#{label} repl") { text.encode(name, undef: :replace) }
+end
+# CRuby's converters from UTF-8 write a few characters as bytes its converters to UTF-8 leave undefined: Big5-HKSCS writes
+# U+20AC as A3E1, U+2550 as F9F9 and U+FF0F as A1FE, which read back are undefined.
+[["Big5-HKSCS", "€"], ["Big5-HKSCS", "price: 5€"], ["Big5-HKSCS", "\u2550\uff0f"]].each do |name, text|
+  label = "ONE-WAY to #{name.ljust(10)} #{text.dump}"
+  show("#{label}") { text.encode(name) }
+  show("#{label} repl") { text.encode(name, undef: :replace) }
+  show("#{label} back") { text.encode(name).encode("UTF-8") }
+end
+show("UNDEF io IBM720 read") do
+  r, w = IO.pipe
+  w.binmode; w.write(b(0x41, 0x80, 0x42)); w.close
+  r.set_encoding("IBM720:UTF-8")
+  r.read
+end

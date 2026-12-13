@@ -1222,8 +1222,15 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("delete_if")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object DeleteIf(BlockParam block, IList/*!*/ self) {
-            return (block != null) ? DeleteIfImpl(block, self) : new Enumerator(self, "delete_if");
+            if (block == null) {
+                return new Enumerator(self, "delete_if");
+            }
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object result = DeleteIfImpl(block, self);
+            GC.KeepAlive(block);
+            return result;
         }
 
         private static object DeleteIfImpl(BlockParam/*!*/ block, IList/*!*/ self) {
@@ -1233,8 +1240,15 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("reject!")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object RejectInPlace(BlockParam block, IList/*!*/ self) {
-            return (block != null) ? RejectInPlaceImpl(block, self) : new Enumerator(self, "reject!");
+            if (block == null) {
+                return new Enumerator(self, "reject!");
+            }
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object result = RejectInPlaceImpl(block, self);
+            GC.KeepAlive(block);
+            return result;
         }
 
         private static object RejectInPlaceImpl(BlockParam/*!*/ block, IList/*!*/ self) {
@@ -1244,9 +1258,16 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("reject")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object Reject(CallSiteStorage<EachSite>/*!*/ each, UnaryOpStorage/*!*/ allocate,
             BlockParam predicate, IList/*!*/ self) {
-            return (predicate != null) ? RejectImpl(each, allocate, predicate, self) : new Enumerator(self, "reject");
+            if (predicate == null) {
+                return new Enumerator(self, "reject");
+            }
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object result = RejectImpl(each, allocate, predicate, self);
+            GC.KeepAlive(predicate);
+            return result;
         }
 
         private static object RejectImpl(CallSiteStorage<EachSite>/*!*/ each, UnaryOpStorage/*!*/ allocate, 
@@ -2442,8 +2463,8 @@ namespace IronRuby.Builtins {
                 separator != null ? Protocols.CastToString(toStr, separator) : DefaultSeparator(conversions.Context));
         }
 
-        [RubyMethod("to_s")]
         [RubyMethod("inspect")]
+        [RubyMethod("to_s")]
         public static MutableString/*!*/ Inspect(RubyContext/*!*/ context, IList/*!*/ self) {
 
             using (IDisposable handle = RubyUtils.InfiniteInspectTracker.TrackObject(self)) {
@@ -2567,6 +2588,7 @@ namespace IronRuby.Builtins {
         }
 
         [RubyMethod("push")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static IList/*!*/ Push(IList/*!*/ self, params object[]/*!*/ values) {
             AddRange(self, values);
             return self;
@@ -3144,31 +3166,50 @@ namespace IronRuby.Builtins {
         // the list directly is what makes these two orders of magnitude faster.
 
         [RubyMethod("min")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object GetMinimum(ComparisonStorage/*!*/ comparisonStorage, BlockParam comparer, IList/*!*/ self) {
-            return GetExtreme(comparisonStorage, comparer, self, -1);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = GetExtreme(comparisonStorage, comparer, self, -1);
+            GC.KeepAlive(comparisonStorage);
+            return kept;
         }
 
         [RubyMethod("min")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object GetMinimum(ConversionStorage<int>/*!*/ fixnumCast, ComparisonStorage/*!*/ comparisonStorage,
             BlockParam comparer, IList/*!*/ self, object count) {
-            return GetExtremes(fixnumCast, comparisonStorage, comparer, self, count, -1);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = GetExtremes(fixnumCast, comparisonStorage, comparer, self, count, -1);
+            GC.KeepAlive(fixnumCast);
+            return kept;
         }
 
         [RubyMethod("max")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object GetMaximum(ComparisonStorage/*!*/ comparisonStorage, BlockParam comparer, IList/*!*/ self) {
-            return GetExtreme(comparisonStorage, comparer, self, +1);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = GetExtreme(comparisonStorage, comparer, self, +1);
+            GC.KeepAlive(comparisonStorage);
+            return kept;
         }
 
         [RubyMethod("max")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object GetMaximum(ConversionStorage<int>/*!*/ fixnumCast, ComparisonStorage/*!*/ comparisonStorage,
             BlockParam comparer, IList/*!*/ self, object count) {
-            return GetExtremes(fixnumCast, comparisonStorage, comparer, self, count, +1);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = GetExtremes(fixnumCast, comparisonStorage, comparer, self, count, +1);
+            GC.KeepAlive(fixnumCast);
+            return kept;
         }
 
         /// <summary>
         /// Array#minmax is [min, max] - MRI's ary_minmax calls the two, so a custom &lt;=&gt; sees
         /// the same comparisons - and gets their Fixnum fast paths. With a block it is
-        /// Enumerable#minmax, as MRI hands it to super.
+        /// Enumerable#minmax, as MRI hands it to super. The max comes first: ary_minmax is
+        /// rb_assoc_new(rb_ary_min(...), rb_ary_max(...)), and the C compiler CRuby is built with
+        /// evaluates those arguments right to left, so a &lt;=&gt; that logs or counts sees max's
+        /// comparisons before min's.
         /// </summary>
         [RubyMethod("minmax")]
         public static object/*!*/ GetMinMax(CallSiteStorage<Func<CallSite, object, Proc, object>>/*!*/ each,
@@ -3176,8 +3217,8 @@ namespace IronRuby.Builtins {
             if (comparer != null) {
                 return Enumerable.GetExtremes(each, comparisonStorage, comparer, self);
             }
-            object min = GetExtreme(comparisonStorage, null, self, -1);
             object max = GetExtreme(comparisonStorage, null, self, +1);
+            object min = GetExtreme(comparisonStorage, null, self, -1);
             return new RubyArray(2) { min, max };
         }
 

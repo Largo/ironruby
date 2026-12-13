@@ -1097,31 +1097,8 @@ class Set
 
   alias to_s inspect
 
-  # Set itself pretty-prints in the Ruby 4.0 "Set[...]" form, subclasses in
-  # the older one, as #inspect does.
-  def pretty_print(pp)  # :nodoc:
-    if __core_set__?
-      return pp.group(1, "#{self.class}[", ']') {
-        pp.seplist(self) { |o|
-          pp.pp o
-        }
-      }
-    end
-
-    pp.group(1, sprintf('#<%s:', self.class.name), '>') {
-      pp.breakable
-      pp.group(1, '{', '}') {
-        pp.seplist(self) { |o|
-          pp.pp o
-        }
-      }
-    }
-  end
-
-  def pretty_print_cycle(pp)    # :nodoc:
-    return pp.text(empty? ? "#{self.class}[]" : "#{self.class}[...]") if __core_set__?
-    pp.text sprintf('#<%s: {%s}>', self.class.name, empty? ? '' : '...')
-  end
+  # Set itself has no #pretty_print until pp is loaded, as in Ruby 4.0, whose pp.rb defines it (the "Set[...]" form);
+  # a subclass's older form is SubclassCompatible's, below.
 
   def __core_set__? # :nodoc:
     !is_a?(SubclassCompatible)
@@ -1135,7 +1112,23 @@ class Set
   # self.class.new and #inspect is "#<MySet: {1, 2}>", and it shows in their ancestors.
   class CoreSet < Set; end
 
-  module SubclassCompatible; end
+  module SubclassCompatible
+    # set/subclass_compatible.rb's: pretty-printed as #inspect prints a subclass, "#<MySet: {1, 2}>"
+    def pretty_print(pp)  # :nodoc:
+      pp.group(1, sprintf('#<%s:', self.class.name), '>') {
+        pp.breakable
+        pp.group(1, '{', '}') {
+          pp.seplist(self) { |o|
+            pp.pp o
+          }
+        }
+      }
+    end
+
+    def pretty_print_cycle(pp)    # :nodoc:
+      pp.text sprintf('#<%s: {%s}>', self.class.name, empty? ? '' : '...')
+    end
+  end
   private_constant :SubclassCompatible
 
   # set_s_inherited, defined after CoreSet so that CoreSet does not get the module

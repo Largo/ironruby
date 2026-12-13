@@ -1,0 +1,75 @@
+--- a/src/core/Microsoft.Dynamic/Interpreter/LightCompiler.cs
++++ b/src/core/Microsoft.Dynamic/Interpreter/LightCompiler.cs
+@@ -359,12 +359,17 @@
+ 
+             public override Expression Visit(Expression node) {
+                 if (!RuntimeHelpers.TryEnsureSufficientExecutionStack()) {
+-                    StackGuard.RunOnFreshStack(() => base.Visit(node));
++                    VisitOnFreshStack(node);
+                     return node;
+                 }
+                 return base.Visit(node);
+             }
+ 
++            // Apart from Visit, so that a call of Visit does not allocate the lambda's closure (C# makes it on entry).
++            private void VisitOnFreshStack(Expression node) {
++                StackGuard.RunOnFreshStack(() => base.Visit(node));
++            }
++
+             private void Declare(IEnumerable<ParameterExpression> variables) {
+                 foreach (var variable in variables) {
+                     _declared.TryGetValue(variable, out int count);
+@@ -1734,7 +1739,7 @@
+         internal void CompileAsVoid(Expression expr) {
+             // The tree can be deeper than this thread's stack goes (see StackGuard).
+             if (!StackGuard.IsSufficient) {
+-                StackGuard.RunOnFreshStack(() => CompileAsVoid(expr));
++                CompileAsVoidOnFreshStack(expr);
+                 return;
+             }
+             if (++_depth > _maxDepth) {
+@@ -1874,7 +1879,7 @@
+         public void Compile(Expression expr) {
+             // The tree can be deeper than this thread's stack goes (see StackGuard).
+             if (!StackGuard.IsSufficient) {
+-                StackGuard.RunOnFreshStack(() => Compile(expr));
++                CompileOnFreshStack(expr);
+                 return;
+             }
+             if (++_depth > _maxDepth) {
+@@ -1887,5 +1892,15 @@
+             }
+             _depth--;
+         }
++
++        // Apart from Compile and CompileAsVoid, which the compiler calls for every node of the tree: a lambda in them made its
++        // closure on every call (C# allocates it on entry), though the stack is hardly ever short - some 16 MB of `gem list'.
++        private void CompileOnFreshStack(Expression expr) {
++            StackGuard.RunOnFreshStack(() => Compile(expr));
++        }
++
++        private void CompileAsVoidOnFreshStack(Expression expr) {
++            StackGuard.RunOnFreshStack(() => CompileAsVoid(expr));
++        }
+     }
+ }
+--- a/src/core/Microsoft.Dynamic/Ast/FlowControlRewriter.cs
++++ b/src/core/Microsoft.Dynamic/Ast/FlowControlRewriter.cs
+@@ -137,11 +137,16 @@
+         public override Expression Visit(Expression node) {
+             // The tree can be deeper than this thread's stack goes (see StackGuard).
+             if (!StackGuard.IsSufficient) {
+-                return StackGuard.RunOnFreshStack(() => base.Visit(node));
++                return VisitOnFreshStack(node);
+             }
+             return base.Visit(node);
+         }
+ 
++        // Apart from Visit, so that a call of Visit does not allocate the lambda's closure (C# makes it on entry).
++        private Expression VisitOnFreshStack(Expression node) {
++            return StackGuard.RunOnFreshStack(() => base.Visit(node));
++        }
++
+         protected override Expression VisitExtension(Expression node) {
+             if (node is FinallyFlowControlExpression ffc) {
+                 // Unwrap nested finally flow expressions

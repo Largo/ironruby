@@ -41,9 +41,14 @@ namespace IronRuby.Runtime.Jit {
         internal static readonly bool Enabled = Environment.GetEnvironmentVariable("IR_JIT_DMETH") != "0";
 
         private readonly Proc/*!*/ _lambda;
+        // The block's keywords are lowered onto its last parameter (Parameters.BlockKeywords): a call that passed none
+        // hands the generic body RubyOps.DefaultArgument there, which the yield must not count as an argument - its
+        // dispatcher would take it for a positional one, and a lambda's arity check for one too many.
+        private readonly bool _keywords;
 
         private JitBlockMethod(Proc/*!*/ lambda) {
             _lambda = lambda;
+            _keywords = lambda.Dispatcher.ChecksKeywords;
         }
 
         /// <summary>
@@ -196,6 +201,7 @@ namespace IronRuby.Runtime.Jit {
         }
 
         private object Call1(object self, Proc block, object a0) {
+            if (_keywords && a0 == RubyOps.DefaultArgument) { return Call0(self, block); }
             var bfc = RubyOps.CreateBfcForProcCall(_lambda);
             try {
                 return RubyOps.MethodProcCall(bfc, RubyOps.Yield1(a0, block, self, bfc));
@@ -207,6 +213,7 @@ namespace IronRuby.Runtime.Jit {
         }
 
         private object Call2(object self, Proc block, object a0, object a1) {
+            if (_keywords && a1 == RubyOps.DefaultArgument) { return Call1(self, block, a0); }
             var bfc = RubyOps.CreateBfcForProcCall(_lambda);
             try {
                 return RubyOps.MethodProcCall(bfc, RubyOps.Yield2(a0, a1, block, self, bfc));
@@ -218,6 +225,7 @@ namespace IronRuby.Runtime.Jit {
         }
 
         private object Call3(object self, Proc block, object a0, object a1, object a2) {
+            if (_keywords && a2 == RubyOps.DefaultArgument) { return Call2(self, block, a0, a1); }
             var bfc = RubyOps.CreateBfcForProcCall(_lambda);
             try {
                 return RubyOps.MethodProcCall(bfc, RubyOps.Yield3(a0, a1, a2, block, self, bfc));
@@ -229,6 +237,7 @@ namespace IronRuby.Runtime.Jit {
         }
 
         private object Call4(object self, Proc block, object a0, object a1, object a2, object a3) {
+            if (_keywords && a3 == RubyOps.DefaultArgument) { return Call3(self, block, a0, a1, a2); }
             var bfc = RubyOps.CreateBfcForProcCall(_lambda);
             try {
                 return RubyOps.MethodProcCall(bfc, RubyOps.Yield4(a0, a1, a2, a3, block, self, bfc));

@@ -170,6 +170,7 @@ namespace IronRuby.StandardLibrary.Fiddle {
             #region Construction
 
             [RubyConstructor]
+            [MethodImpl(MethodImplOptions.NoInlining)]
             public static Pointer/*!*/ Create(RubyClass/*!*/ self, object address,
                 [DefaultParameterValue(0)]int size, [DefaultParameterValue(null)]object freeFunc) {
 

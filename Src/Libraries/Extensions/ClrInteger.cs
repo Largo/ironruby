@@ -482,19 +482,28 @@ namespace IronRuby.Builtins {
         [RubyMethod("&")]
         public static object BitwiseAnd(BinaryOpStorage/*!*/ coercionStorage, BinaryOpStorage/*!*/ binaryOpSite,
             object/*!*/ self, object other) {
-            return Protocols.CoerceAndApplyBitwise(coercionStorage, binaryOpSite, "&", self, other);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = Protocols.CoerceAndApplyBitwise(coercionStorage, binaryOpSite, "&", self, other);
+            GC.KeepAlive(coercionStorage);
+            return kept;
         }
 
         [RubyMethod("|")]
         public static object BitwiseOr(BinaryOpStorage/*!*/ coercionStorage, BinaryOpStorage/*!*/ binaryOpSite,
             object/*!*/ self, object other) {
-            return Protocols.CoerceAndApplyBitwise(coercionStorage, binaryOpSite, "|", self, other);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = Protocols.CoerceAndApplyBitwise(coercionStorage, binaryOpSite, "|", self, other);
+            GC.KeepAlive(coercionStorage);
+            return kept;
         }
 
         [RubyMethod("^")]
         public static object Xor(BinaryOpStorage/*!*/ coercionStorage, BinaryOpStorage/*!*/ binaryOpSite,
             object/*!*/ self, object other) {
-            return Protocols.CoerceAndApplyBitwise(coercionStorage, binaryOpSite, "^", self, other);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = Protocols.CoerceAndApplyBitwise(coercionStorage, binaryOpSite, "^", self, other);
+            GC.KeepAlive(coercionStorage);
+            return kept;
         }
 
         #endregion
@@ -655,7 +664,10 @@ namespace IronRuby.Builtins {
             if (self == 0 && Double.IsNaN(other)) {
                 return 0.0;
             }
-            return Math.Pow(self, other);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = Math.Pow(self, other);
+            GC.KeepAlive(slow);
+            return kept;
         }
 
         // rational.rb's Float.__ir_fractional__: NaN is, an infinity is not, and otherwise not whole
@@ -673,7 +685,10 @@ namespace IronRuby.Builtins {
         [RubyMethod("**")]
         public static object Power(CallSiteStorage<Func<CallSite, object, object, object>>/*!*/ slow, RubyContext/*!*/ context, int self,
             [NotNull]BigInteger/*!*/ other) {
-            return Power(slow, context, (BigInteger)self, other);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = Power(slow, context, (BigInteger)self, other);
+            GC.KeepAlive(slow);
+            return kept;
         }
 
         #endregion

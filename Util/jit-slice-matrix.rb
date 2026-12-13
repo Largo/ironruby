@@ -107,3 +107,36 @@ class SL
   def refined(s) = s[0..2]
 end
 t("refined")                             { warm { o.refined(S) } }
+
+# one end left open: `s[a..]', `s[a...]', `s[..b]', `s[...b]', `s[a..nil]' (JitCompiler.IsOpenEnd, IR_JIT_OPEN_RANGE_SLICE)
+class SLO
+  def from(s, a) = s[a..]
+  def from_x(s, a) = s[a...]
+  def upto(s, b) = s[..b]
+  def below(s, b) = s[...b]
+  def from_nil(s, a) = s[a..nil]
+  def ivar_from(s) = s[@pos..]
+  def initialize = (@pos = 2)
+  attr_writer :pos
+end
+class ArraySubO < Array; end
+so = SLO.new
+t("s[a..]")                 { warm { |i| so.from("abcdef", i % 7) }; [so.from("abcd", 1), so.from("abcd", 4), so.from("abcd", 5), so.from("abcd", -2), so.from("abcd", -5)] }
+t("s[a...]")                { warm { |i| so.from_x("abcdef", i % 7) }; [so.from_x("abcd", 1), so.from_x("abcd", 4), so.from_x("abcd", 5)] }
+t("s[..b]")                 { warm { |i| so.upto("abcdef", i % 7) }; [so.upto("abcd", 1), so.upto("abcd", -2), so.upto("abcd", -5), so.upto("abcd", 9)] }
+t("s[...b]")                { warm { |i| so.below("abcdef", i % 7) }; [so.below("abcd", 2), so.below("abcd", 0), so.below("abcd", -1)] }
+t("s[a..nil]")              { warm { |i| so.from_nil("abcdef", i % 7) }; so.from_nil("abcd", 2) }
+t("Array a[a..], a[..b]")   { warm { |i| so.from([1, 2, 3], i % 4); so.upto([1, 2, 3], i % 4) }; [so.from([1, 2, 3], 1), so.from([1, 2, 3], 3), so.from([1, 2, 3], 4), so.upto([1, 2, 3], -2), so.below([1, 2, 3], 1)] }
+t("Array subclass")         { r = so.from(ArraySubO[1, 2, 3], 1); [r, r.class] }
+t("@pos..")                 { warm { so.ivar_from("abcdef") }; so.pos = -1; r = so.ivar_from("abc"); so.pos = 2; [r, so.ivar_from("abcd")] }
+t("not an Integer end")     { [so.from("abcd", 1.0), (so.from("abcd", "1") rescue $!.class), so.upto([1, 2, 3], 1.9)] }
+t("a multibyte String")     { [so.from("héllo", 1), so.upto("héllo", 1), so.below("日本語", 2)] }
+class String
+  alias_method :__orig_aref_o, :[]
+  def [](*a) = :redefined
+end
+t("String#[] redefined")    { [so.from("abcd", 1), so.upto("abcd", 1)] }
+class String
+  alias_method :[], :__orig_aref_o
+end
+t("String#[] restored")     { [so.from("abcd", 1), so.upto("abcd", 1)] }

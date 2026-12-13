@@ -264,6 +264,17 @@ namespace IronRuby.Runtime {
         }
 
         // ReuseBfcForYield: the flow-control state is cleared, but the scope the last call kept (see ParkScope) stays.
+        /// <summary>
+        /// ResetForNextYield for a BlockParam that a [BlockNotKept] library method's next call takes over: the module the
+        /// last call evaluated the block in (instance_exec, class_exec) is forgotten too, since the next call may be to a
+        /// method that only yields - a literal block at a call site whose receivers differ.
+        /// </summary>
+        internal void ResetForNextCall() {
+            _methodLookupModule = null;
+            _callerFlags = (byte)(_callerFlags & ~LazySingletonFlag);
+            ResetForNextYield();
+        }
+
         internal void ResetForNextYield() {
             if ((_flow & ~CalledFlag) != 0) {
                 _targetFrame = null;
@@ -363,6 +374,22 @@ namespace IronRuby.Runtime {
         public bool Yield(int arg1, out object blockResult) {
             return BlockJumped(blockResult = RubyOps.Yield1(ScriptingRuntimeHelpers.Int32ToObject(arg1), null, Self, this));
         }
+
+        /// <summary>
+        /// Whether the block never sees the arguments it is given: one without parameters (BlockDispatcher0 drops every
+        /// argument) that is not a lambda and checks no keywords. An iterator asks once, before its loop, and then yields its
+        /// counter unboxed: `n.times { work }' past the small-integer cache made a box per iteration that nothing read
+        /// (NBody's harness, 24 bytes per `advance'). IR_UNSEEN_COUNTERS=0 says false.
+        /// </summary>
+        public bool IgnoresArguments {
+            get {
+                var proc = _proc;
+                return UnseenCountersEnabled && proc.Dispatcher is BlockDispatcher0 && proc.Kind != ProcKind.Lambda &&
+                    !proc.Dispatcher.ChecksKeywords;
+            }
+        }
+
+        internal static readonly bool UnseenCountersEnabled = Environment.GetEnvironmentVariable("IR_UNSEEN_COUNTERS") != "0";
 
         public bool Yield(object arg1, object arg2, out object blockResult) {
             return BlockJumped(blockResult = RubyOps.Yield2(arg1, arg2, null, Self, this));
@@ -538,7 +565,7 @@ namespace IronRuby.Runtime {
             // reusable; the frame that made the Proc runs on this thread, as that call did.
             var reused = proc.YieldBlockParam;
             if (reused != null && reused.IsLibProcConverter) {
-                reused.ResetForNextYield();
+                reused.ResetForNextCall();
                 return reused;
             }
             return proc.YieldBlockParam = new BlockParam(proc, BlockCallerKind.Yield, true);

@@ -95,7 +95,10 @@ namespace IronRuby.Builtins {
                 // TODO: implement copy-on-write
                 return new RubyArray(union.First);
             } else if (block != null) {
-                return CreateArray(block, union.Second);
+                // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+                object created = CreateArray(block, union.Second);
+                GC.KeepAlive(block);
+                return created;
             } else {
                 return CreateArray(self, union.Second, null);
             }
@@ -118,7 +121,10 @@ namespace IronRuby.Builtins {
                 // block ignored
                 return Reinitialize(self, union.First);
             } else if (block != null) {
-                return Reinitialize(block, self, union.Second);
+                // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+                object initialized = Reinitialize(block, self, union.Second);
+                GC.KeepAlive(block);
+                return initialized;
             } else {
                 return ReinitializeByRepeatedValue(context, self, union.Second, null);
             }

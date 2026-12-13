@@ -103,7 +103,9 @@ namespace IronRuby.Compiler.Ast {
             EvaluateTargets(gen, evaluation, targets);
 
             MSA.Expression result;
-            if (rightValues.Expressions.Length == 1) {
+            // `a, b = *v': the splat is a new Array (CRuby's splatarray copies), and it is the value of the assignment, a plain
+            // Array of an Array subclass's elements too - not v itself, which the explicit splat of an Array returns as it is.
+            if (rightValues.Expressions.Length == 1 && !(rightValues.Expressions[0] is SplattedArgument)) {
                 result = TransformWrite(gen, rightValues.Expressions[0].TransformRead(gen), true, targets);
             } else {
                 result = TransformWrite(gen, rightValues.TransformToArray(gen), false, targets);

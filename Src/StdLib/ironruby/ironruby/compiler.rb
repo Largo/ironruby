@@ -34,9 +34,9 @@ module IronRuby
     VERSION = "0.1"
 
     class Options
-      attr_accessor :target, :basedir, :prefix, :main, :name, :app_host,
-                    :self_contained, :rid, :stdlib, :verbose, :keep, :configuration,
-                    :single_file, :library, :framework
+      attr_accessor(*%i[target basedir prefix main name app_host
+                    self_contained rid stdlib verbose keep configuration
+                    single_file library framework])
       attr_reader :sources, :cs_files, :host_references
 
       def initialize

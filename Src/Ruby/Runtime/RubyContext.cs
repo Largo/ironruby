@@ -272,6 +272,52 @@ namespace IronRuby.Runtime {
             return _classHierarchyLock.CreateLocker();
         }
 
+        // A warning made while this thread holds the class hierarchy lock (ReportCategoryWarningOutsideLock): Warning.warn may
+        // be Ruby code of the program's own, which must not run under the lock - it would block any other thread that defines a
+        // method while it waits for one. Kept per thread and given out when the thread lets go of the lock: the lock's
+        // AfterRelease, which a locker calls only while the lock's Pending count says some thread has one.
+        [ThreadStatic]
+        private static List<KeyValuePair<RubyContext, KeyValuePair<string, string>>> _deferredWarnings;
+
+        /// <summary>
+        /// A warning of <paramref name="category"/> (ReportCategoryWarning), reported once this thread no longer holds the
+        /// class hierarchy lock: at once if it does not. The decision to warn is the caller's, made under the lock.
+        /// </summary>
+        public void ReportCategoryWarningOutsideLock(string/*!*/ category, string/*!*/ message) {
+            if (!_classHierarchyLock.IsLocked) {
+                ReportCategoryWarning(category, message);
+                return;
+            }
+            (_deferredWarnings ??= new List<KeyValuePair<RubyContext, KeyValuePair<string, string>>>()).Add(
+                new KeyValuePair<RubyContext, KeyValuePair<string, string>>(this, new KeyValuePair<string, string>(category, message)));
+            _classHierarchyLock.AfterRelease ??= ReportDeferredWarnings;
+            Interlocked.Increment(ref _classHierarchyLock.Pending);
+        }
+
+        private void ReportDeferredWarnings() {
+            var deferred = _deferredWarnings;
+            if (deferred == null || _classHierarchyLock.IsLocked) {
+                return;
+            }
+            // this runtime's, in the order they were made; another runtime's wait for its own lock
+            List<KeyValuePair<string, string>> mine = null;
+            for (int i = 0; i < deferred.Count; i++) {
+                if (deferred[i].Key == this) {
+                    (mine ??= new List<KeyValuePair<string, string>>()).Add(deferred[i].Value);
+                    deferred.RemoveAt(i--);
+                }
+            }
+            if (deferred.Count == 0) {
+                _deferredWarnings = null;
+            }
+            if (mine != null) {
+                Interlocked.Add(ref _classHierarchyLock.Pending, -mine.Count);
+                foreach (var warning in mine) {
+                    ReportCategoryWarning(warning.Key, warning.Value);
+                }
+            }
+        }
+
         public IDisposable/*!*/ ClassHierarchyUnlocker() {
             return _classHierarchyLock.CreateUnlocker();
         }
@@ -615,6 +661,10 @@ namespace IronRuby.Runtime {
         // 200 keeps 90% of the instructions 500 saves on `gem list' and irb (Util/perf/LEDGER.md, gap 26).
         internal const int StartupCompilationThreshold = 200;
 
+        // IR_COMPILE_BACKLOG=n: at most n background compilations queued or running at once (default 64); 0: no bound, as before.
+        // Process-wide, as the queue is: every runtime sets the same value.
+        internal static readonly int MaxPendingCompilations = Int32.TryParse(Environment.GetEnvironmentVariable("IR_COMPILE_BACKLOG"), out int max) && max >= 0 ? max : 64;
+
         /// <summary>The trees of recently evaluated strings (PrismAstBridge.Parse); made at the first eval.</summary>
         internal EvalAstCache EvalAstCache;
 
@@ -720,6 +770,43 @@ namespace IronRuby.Runtime {
         }
         private readonly Hash/*!*/ _omittedKeywordArguments;
 
+        // The site cache of each `expr::C' read (IronRuby.Compiler.Ast.ConstantVariable), one per node in this runtime, which the
+        // generic bodies that read it share with the method JIT's typed body (JitRuntime.ExpressionQualifiedConstant): the typed
+        // body takes the constant only from what a generic body has cached. Per runtime, as the module ids and the constant
+        // version the cache is keyed by are.
+        //
+        // A node reads more than one path: the A of `m::A::B' reads `m::A' (the qualifier of `m::A::B = v', and of the write
+        // `m::A::B += 1' makes) and `m::A::B' (the read B's transform walks down to A for). The path from a node is fixed by its
+        // length, so a node has a cache per length (index length - 1): one shared cache made `m::A::B += 1' read A for B.
+        private ConditionalWeakTable<object, ExpressionQualifiedConstantSiteCache[]> _expressionQualifiedConstantCaches;
+
+        internal ExpressionQualifiedConstantSiteCache/*!*/ GetExpressionQualifiedConstantCache(object/*!*/ node, int pathLength, bool isCoreLibrary) {
+            Debug.Assert(pathLength >= 1);
+            var caches = Volatile.Read(ref _expressionQualifiedConstantCaches) ??
+                Interlocked.CompareExchange(ref _expressionQualifiedConstantCaches, new ConditionalWeakTable<object, ExpressionQualifiedConstantSiteCache[]>(), null) ??
+                _expressionQualifiedConstantCaches;
+            lock (caches) {
+                var byLength = caches.GetValue(node, _ => new ExpressionQualifiedConstantSiteCache[pathLength]);
+                if (byLength.Length < pathLength) {
+                    Array.Resize(ref byLength, pathLength);
+                    caches.AddOrUpdate(node, byLength);
+                }
+                return byLength[pathLength - 1] ??= new ExpressionQualifiedConstantSiteCache(isCoreLibrary);
+            }
+        }
+
+        /// <summary>The cache of a node's path a generic body has compiled (GetExpressionQualifiedConstantCache), or null.</summary>
+        internal ExpressionQualifiedConstantSiteCache TryGetExpressionQualifiedConstantCache(object/*!*/ node, int pathLength) {
+            var caches = Volatile.Read(ref _expressionQualifiedConstantCaches);
+            if (caches == null) {
+                return null;
+            }
+            lock (caches) {
+                ExpressionQualifiedConstantSiteCache[] byLength;
+                return (caches.TryGetValue(node, out byLength) && byLength.Length >= pathLength) ? byLength[pathLength - 1] : null;
+            }
+        }
+
         public override Version LanguageVersion {
             get { return new Version(IronRuby.CurrentVersion.Major, IronRuby.CurrentVersion.Minor, IronRuby.CurrentVersion.Micro); }
         }
@@ -795,6 +882,7 @@ namespace IronRuby.Runtime {
             ContractUtils.RequiresNotNull(manager, "manager");
             _options = new RubyOptions(options);
             _constructionOptions = options;
+            _optionsDictionary = options;
             if (_options.ObjectSpace) {
                 ObjectSpaceObjects = new ObjectSpaceRegistry();
             }
@@ -803,6 +891,11 @@ namespace IronRuby.Runtime {
 
             // Compiled bodies load their call sites and sealed constants without a cast helper (CompiledConstantsRewriter).
             CompiledConstantsRewriter.Install();
+
+            // At most so many rules and lambdas wait to be compiled in the background at once (BackgroundCompilation.MaxPending): a site
+            // whose class versions keep changing built a rule for each, and queued its compilation, faster than the pool compiled
+            // them, each compilation holding a tree of some 4 KB - the heap grew 4 KB a method defined and removed while it went on.
+            Microsoft.Scripting.Interpreter.BackgroundCompilation.MaxPending = MaxPendingCompilations;
 
             // A lambda literal is light-compiled when it is first called, not with the method or file it is written in
             // (CompiledFrameExpression.IsCompiledOnFirstCall).
@@ -1032,14 +1125,9 @@ namespace IronRuby.Runtime {
 
                 obj.SetConstantNoMutateNoLock("ARGV", _inputProvider.CommandLineArguments);
 
-                if (_options.InplaceMode != null) {
-                    // CRuby reports -i's extension as $-i, which is where ARGF looks for it.
-                    _globalVariables["-i"] = new GlobalVariableInfo(
-                        MutableString.Create(_options.InplaceMode, GetPathEncoding()).Freeze()
-                    );
-                } else {
-                    _globalVariables["-i"] = new GlobalVariableInfo(null);
-                }
+                // -i's extension, which argf.rb reads from $-i and hands to ARGF; from then on $-i is ARGF.inplace_mode
+                InplaceModeValue = (_options.InplaceMode != null) ? MutableString.Create(_options.InplaceMode, GetPathEncoding()) : null;
+                _globalVariables["-i"] = Runtime.GlobalVariables.InplaceMode;
                 GlobalVariablesChanged();
 
                 // Hash
@@ -1073,6 +1161,9 @@ namespace IronRuby.Runtime {
 
             return String.Empty;
         }
+
+        // RUBY_COPYRIGHT, which ruby4.rb defines with this text, and what --copyright prints
+        public const string CopyrightString = "ironruby - Apache License, Version 2.0";
 
         // Like MRI's ("ruby 4.0.6 (...) [x86_64-linux]") and JRuby's, the description
         // names the language version and RUBY_PLATFORM.
@@ -1938,6 +2029,9 @@ namespace IronRuby.Runtime {
             return GetOrCreateInstanceSingleton(obj, null, null, null, null);
         }
 
+        // IR_LAZY_SINGLETON_META=0: the singleton class of an object is made with its own singleton class, as a class's is.
+        private static readonly bool _LazySingletonMeta = Environment.GetEnvironmentVariable("IR_LAZY_SINGLETON_META") != "0";
+
         internal RubyClass/*!*/ GetOrCreateMainSingleton(object obj, RubyModule/*!*/[] expandedMixins) {
             return GetOrCreateInstanceSingleton(obj, _mainSingletonTrait, null, null, expandedMixins);
         }
@@ -1962,10 +2056,23 @@ namespace IronRuby.Runtime {
                 return immediate;
             }
 
-            RubyClass result = CreateClass(
-                null, null, obj, instanceTrait, classTrait, constantsInitializer, null,
-                immediate, expandedMixins, null, null, true, true, ModuleRestrictions.None
-            );
+            RubyClass result;
+            if (classTrait == null && _LazySingletonMeta) {
+                // The singleton class of an object can have no subclasses, so its own singleton class need not be made with it (as a
+                // class's is, see RubyModule.InitializeImmediateClass): until something asks for it, the dummy singleton of the
+                // object's class stands in, whose superclass is the class's singleton class - what the singleton class of the
+                // singleton class descends from - and which takes no methods. RubyModule.GetOrCreateSingletonClass makes the real one
+                // as CreateClass would have. MRI makes it on demand too (rb_singleton_class of a singleton class). Each
+                // Object.new.singleton_class, extend or `def o.x' made two classes.
+                result = new RubyClass(this, null, null, obj, instanceTrait, constantsInitializer, null, immediate, expandedMixins,
+                    null, null, true, true, ModuleRestrictions.None);
+                result.InitializeImmediateClass(immediate.GetDummySingletonClass());
+            } else {
+                result = CreateClass(
+                    null, null, obj, instanceTrait, classTrait, constantsInitializer, null,
+                    immediate, expandedMixins, null, null, true, true, ModuleRestrictions.None
+                );
+            }
 
             using (ClassHierarchyLocker()) {
                 // singleton might have been created by another thread:
@@ -2919,6 +3026,35 @@ namespace IronRuby.Runtime {
             return _exceptionFactory.Target(_exceptionFactory, exceptionClass, message != null ? MutableString.Create(message, RubyEncoding.UTF8) : null) as Exception;
         }
 
+        // $-i before ARGF exists (see SpecialGlobalVariableInfo.GetInplaceMode)
+        internal object InplaceModeValue;
+
+        private CallSite<Func<CallSite, object, object>> _argfInplaceMode;
+        private CallSite<Func<CallSite, object, object, object>> _argfSetInplaceMode;
+
+        // ARGF's in-place extension, for $-i: argf.rb's private aliases, which a redefined ARGF#inplace_mode does not touch
+        internal CallSite<Func<CallSite, object, object>>/*!*/ ArgfInplaceModeSite {
+            get {
+                if (_argfInplaceMode == null) {
+                    Interlocked.CompareExchange(ref _argfInplaceMode,
+                        CallSite<Func<CallSite, object, object>>.Create(RubyCallAction.Make(this, "__ir_inplace_mode__", RubyCallSignature.WithImplicitSelf(0))),
+                        null);
+                }
+                return _argfInplaceMode;
+            }
+        }
+
+        internal CallSite<Func<CallSite, object, object, object>>/*!*/ ArgfSetInplaceModeSite {
+            get {
+                if (_argfSetInplaceMode == null) {
+                    Interlocked.CompareExchange(ref _argfSetInplaceMode,
+                        CallSite<Func<CallSite, object, object, object>>.Create(RubyCallAction.Make(this, "__ir_set_inplace_mode__", RubyCallSignature.WithImplicitSelf(1))),
+                        null);
+                }
+                return _argfSetInplaceMode;
+            }
+        }
+
         /// <summary>
         /// Asks ARGF which file it is reading; $FILENAME is defined as that answer.
         /// </summary>
@@ -3836,6 +3972,44 @@ namespace IronRuby.Runtime {
         #region Symbols
 
         private readonly Dictionary<MutableString, RubySymbol>/*!*/ _symbols;
+
+        // ObjectSpace._id2ref: every object of this runtime that has been asked for its id, by the id,
+        // held weakly. Entries whose objects have died are swept when the table has doubled since the
+        // last sweep, so a program that asks many short-lived objects for their ids does not grow it.
+        private readonly Dictionary<long, WeakReference<object>>/*!*/ _objectsById = new Dictionary<long, WeakReference<object>>();
+        private int _objectsByIdSweepAt = 1024;
+
+        internal void RegisterObjectId(long id, object/*!*/ obj) {
+            lock (_objectsById) {
+                if (_objectsById.TryGetValue(id, out var existing) && existing.TryGetTarget(out _)) {
+                    return;
+                }
+                if (_objectsById.Count >= _objectsByIdSweepAt) {
+                    var dead = new List<long>();
+                    foreach (var entry in _objectsById) {
+                        if (!entry.Value.TryGetTarget(out _)) {
+                            dead.Add(entry.Key);
+                        }
+                    }
+                    foreach (long key in dead) {
+                        _objectsById.Remove(key);
+                    }
+                    _objectsByIdSweepAt = Math.Max(1024, _objectsById.Count * 2);
+                }
+                _objectsById[id] = new WeakReference<object>(obj);
+            }
+        }
+
+        /// <summary>The live object of this runtime whose id is <paramref name="id"/>, if it was ever asked for it.</summary>
+        public bool TryGetObjectById(long id, out object obj) {
+            lock (_objectsById) {
+                if (_objectsById.TryGetValue(id, out var reference) && reference.TryGetTarget(out obj)) {
+                    return true;
+                }
+            }
+            obj = null;
+            return false;
+        }
         private object SymbolsLock { get { return _symbols; } }
 
         public RubySymbol/*!*/ CreateSymbol(MutableString/*!*/ str) {
@@ -3881,6 +4055,20 @@ namespace IronRuby.Runtime {
         private readonly ConcurrentDictionary<string, RubySymbol>/*!*/ _clrStringSymbols =
             new ConcurrentDictionary<string, RubySymbol>(StringComparer.Ordinal);
 
+        /// <summary>
+        /// Files <paramref name="name"/> - the CLR string <paramref name="symbol"/> converted to, where a library
+        /// method took the symbol as a name - as the CLR name of that symbol. The method is about to use the name
+        /// (define a method, an accessor, an alias...), and the hook it calls, or leaves out and interns the name
+        /// for (<see cref="CallHook"/>), then finds the symbol with a lookup. Only a name <see cref="CreateSymbol(string, RubyEncoding)"/>
+        /// would turn back into this symbol is filed: a US-ASCII one, or valid UTF-8.
+        /// </summary>
+        internal void FileSymbolClrName(string/*!*/ name, RubySymbol/*!*/ symbol) {
+            var str = symbol.String;
+            if (str.Encoding == RubyEncoding.Ascii || (str.Encoding == RubyEncoding.UTF8 && !str.ContainsInvalidCharacters())) {
+                _clrStringSymbols.TryAdd(name, symbol);
+            }
+        }
+
         public RubySymbol/*!*/ CreateSymbol(byte[]/*!*/ bytes, RubyEncoding/*!*/ encoding) {
             var mstr = MutableString.CreateBinary(bytes, encoding);
             // TODO: do not allocate the MutableString if not needed?
@@ -3925,7 +4113,7 @@ namespace IronRuby.Runtime {
             lock (SymbolsLock) {
                 created = !_symbols.TryGetValue(str, out result);
                 if (created) {
-                    result = new RubySymbol((clone ? str.Clone() : str).Freeze(), _symbols.Count + RubySymbol.MinId, _runtimeId);
+                    result = new RubySymbol((clone ? str.Clone() : str).Freeze(), _symbols.Count + RubySymbol.MinId, _runtimeId, this);
                     _symbols.Add(str, result);
                 }
             }
@@ -4228,6 +4416,16 @@ namespace IronRuby.Runtime {
         /// </summary>
         private readonly Dictionary<string, bool>/*!*/ _warningCategories = new Dictionary<string, bool>();
 
+        // The core methods whose original definition has been replaced ("Integer#+"): MRI's ruby_vm_redefined_flag, for the
+        // performance warning that replacing one gives once (RubyModule.WarnIfDisplacingOptimizedMethod).
+        private readonly HashSet<string>/*!*/ _redefinedOptimizedMethods = new HashSet<string>();
+
+        internal bool MarkOptimizedMethodRedefined(string/*!*/ qualifiedName) {
+            lock (_redefinedOptimizedMethods) {
+                return _redefinedOptimizedMethods.Add(qualifiedName);
+            }
+        }
+
         public bool IsWarningEnabled(string/*!*/ category) {
             bool enabled;
             lock (_warningCategories) {
@@ -4527,10 +4725,17 @@ namespace IronRuby.Runtime {
         /// instead of a CLR stack walk. They have every Ruby frame that can be the innermost one with a scope - the frame of
         /// an eval - but not the library methods between them, which a location never names anyway.
         /// </param>
+        // IR_EVAL_LOCATION=0: the place of an eval is read from the frames the record walk makes, as before.
+        private static readonly bool _EvalLocationWalk = Environment.GetEnvironmentVariable("IR_EVAL_LOCATION") != "0";
+
         internal bool TryGetCurrentSourceLocation(bool fromFrameRecords, out string path, out int line) {
             path = null;
             line = 0;
             try {
+                if (fromFrameRecords && _EvalLocationWalk) {
+                    return RubyStackTraceBuilder.TryGetFirstRecordedLocation(this, 8, out path, out line);
+                }
+
                 // A few frames: those without a file are passed over, and a record walk of the whole stack costs what the
                 // stack is deep.
                 var backtrace = fromFrameRecords ? RubyExceptionData.GetRecordedFrames(this, 8) : RubyExceptionData.CreateBacktrace(this, 0);
@@ -4909,6 +5114,34 @@ namespace IronRuby.Runtime {
         // that differs only in what is per program (MainFile, Arguments, RequiredPaths).
         private readonly IDictionary<string, object> _constructionOptions;
 
+        // the options _options was made of: the construction's, or a warm start request's
+        private IDictionary<string, object> _optionsDictionary;
+
+        /// <summary>
+        /// The switches on the main script's #!...ruby line, which count as if given on the command line (MRI's
+        /// moreswitches, read before the script is parsed): the -n/-p loop, -l, -a, the verbosity and $DEBUG, set as a cold
+        /// start with them on the command line would have set them.
+        /// </summary>
+        internal void ApplyScriptLineSwitches(IDictionary<string, object>/*!*/ switches) {
+            var options = new Dictionary<string, object>();
+            if (_optionsDictionary != null) {
+                foreach (var entry in _optionsDictionary) {
+                    options[entry.Key] = entry.Value;
+                }
+            }
+            foreach (var entry in switches) {
+                options[entry.Key] = entry.Value;
+            }
+            RubyOptions previous = _options;
+            _options = new RubyOptions(options);
+            _optionsDictionary = options;
+            ApplyProgramOptions(previous);
+            if (_options.DebugVariable && !previous.DebugVariable) {
+                // $DEBUG and $-d are one variable
+                SetGlobalVariable(null, "DEBUG", ScriptingRuntimeHelpers.True);
+            }
+        }
+
         // The main script's global scope, created ahead of time with the core prelude (and the pool's
         // -r libraries) already loaded into it, and how many of RequirePaths that covered.
         private Scope _warmMainScope;
@@ -4938,7 +5171,7 @@ namespace IronRuby.Runtime {
         internal static readonly string[]/*!*/ WarmStartProgramOptions = new[] {
             "LoopOverInput", "PrintEachLine", "AutoSplit", "ChopLines",
             "NoInputRecordSeparator", "InputRecordSeparator",
-            "SkipToRubyShebang", "ScriptSwitches", "CheckSyntaxOnly",
+            "SkipToRubyShebang", "ScriptSwitches", "CheckSyntaxOnly", "SyntaxCheckQuiet",
             "Verbosity", "WarningCategoryFlags", "BacktraceLimit",
         };
 
@@ -5028,6 +5261,7 @@ namespace IronRuby.Runtime {
             }
             RubyOptions pool = _options;
             _options = new RubyOptions(options);
+            _optionsDictionary = options;
             ApplyProgramOptions(pool);
 
             // -I directories go in front of $LOAD_PATH, in order, where Loader.MakeLoadPaths puts them.
@@ -5112,8 +5346,10 @@ namespace IronRuby.Runtime {
 
                 // -c: parsing (and compiling) the program is all that is asked for
                 if (RubyOptions.CheckSyntaxOnly) {
-                    Console.Out.Write("Syntax OK\n");
-                    Console.Out.Flush();
+                    if (!RubyOptions.SyntaxCheckQuiet) {
+                        Console.Out.Write("Syntax OK\n");
+                        Console.Out.Flush();
+                    }
                     return 0;
                 }
                 Scope warmScope = TakeWarmMainScope();
@@ -5154,7 +5390,26 @@ namespace IronRuby.Runtime {
         internal ObjectSpaceRegistry ObjectSpaceObjects;
 
         public List<object>/*!*/ GetObjectSpaceModules() {
-            return ObjectSpaceModules.GetObjects();
+            var result = ObjectSpaceModules.GetObjects();
+
+            // and the singleton classes of objects other than modules, which are not registered (see RubyClass's constructor):
+            // each is in the DependentClasses of its superclass, a registered class, and in no other's as a subclass
+            using (ClassHierarchyLocker()) {
+                int count = result.Count;
+                for (int i = 0; i < count; i++) {
+                    var dependents = (result[i] as RubyClass)?.DependentClassesOrNull;
+                    if (dependents == null) {
+                        continue;
+                    }
+                    foreach (RubyClass dependent in dependents) {
+                        if (dependent.SuperClass == result[i] &&
+                            RubyClass.IsObjectSingletonFoundByDependency(dependent.IsSingletonClass, dependent.SingletonClassOf, dependent.SuperClass)) {
+                            result.Add(dependent);
+                        }
+                    }
+                }
+            }
+            return result;
         }
 
         /// <summary>
@@ -5490,8 +5745,8 @@ namespace IronRuby.Runtime {
             try {
                 var site = RubyUtils.GetCallSite(ref _detailedMessageSite, this, "__detailed__", 3);
                 var detailed = site.Target(site, _exceptionClass, exception, ScriptingRuntimeHelpers.False, new Hash(this)) as MutableString;
-                if (detailed != null && IsReportable(detailed)) {
-                    return detailed.ToString();
+                if (detailed != null) {
+                    return ToReportedText(detailed);
                 }
             } catch (Exception) {
                 // no prelude, or a #detailed_message that raises: report #message
@@ -5509,6 +5764,28 @@ namespace IronRuby.Runtime {
                 (!message.IsBinary || message.Encoding == RubyEncoding.UTF8 || message.IsAscii());
         }
 
+        /// <summary>
+        /// A message as the report writes it. MRI writes its bytes as they are, whatever the encoding says: a SyntaxError
+        /// about a US-ASCII source draws the line with the bytes that are not US-ASCII in it, which a UTF-8 terminal shows
+        /// as the characters they are. The report is text, so bytes that are UTF-8 are taken as its characters, and the
+        /// others are shown escaped ("\xFF"), as all of such a message was (its lines run together, its newlines escaped).
+        /// </summary>
+        private static string/*!*/ ToReportedText(MutableString/*!*/ message) {
+            if (IsReportable(message)) {
+                return message.ToString();
+            }
+            string text = RubyEncoding.UTF8.EscapingEncoding.GetString(message.ToByteArray());
+            var result = new StringBuilder(text.Length);
+            foreach (char c in text) {
+                if (c >= EscapingEncoding.EscapeBase && c <= EscapingEncoding.EscapeBase + 0xFF) {
+                    result.Append("\\x").Append(((int)(c - EscapingEncoding.EscapeBase)).ToString("X2"));
+                } else {
+                    result.Append(c);
+                }
+            }
+            return result.ToString();
+        }
+
         private void AppendExceptionReport(StringBuilder/*!*/ sb, Exception/*!*/ exception) {
             var exceptionClass = GetClassOf(exception);
             RubyExceptionData data = RubyExceptionData.GetInstance(exception);
@@ -5523,9 +5800,7 @@ namespace IronRuby.Runtime {
             } else {
                 object reported = GetReportedMessage(exception, data);
                 var rawMessage = reported as MutableString;
-                message = (rawMessage != null && IsReportable(rawMessage))
-                    ? rawMessage.ToString()
-                    : RubyExceptionData.GetClrMessage(this, reported);
+                message = (rawMessage != null) ? ToReportedText(rawMessage) : RubyExceptionData.GetClrMessage(this, reported);
             }
 
             // an exception that reached the host from a method with no Ruby frame to handle it:
@@ -5704,24 +5979,22 @@ namespace IronRuby.Runtime {
             // US-ASCII and a magic comment was required for anything else. A magic
             // comment or a BOM still wins.
             var encoding = rubyPreambleEncoding ?? preambleEncoding ?? SourceDefaultEncoding(defaultEncoding);
-            if (encoding == RubyEncoding.UTF8.StrictEncoding) {
-                // Bytes that are not UTF-8 are prism's to report, as the syntax error MRI gives for
-                // them, so they have to survive being read: they are decoded to the escapes
-                // RubyEncoding.EscapingEncoding turns back into the same bytes, which is what the
-                // parser is handed. Decoding them strictly threw a bare DecoderFallbackException.
-                // the stream seeks (see GetSourceReader above), so the rest of it is read into an array of its size
-                // rather than grown in a MemoryStream and copied out
-                var data = new byte[checked((int)(stream.Length - stream.Position))];
-                stream.ReadExactly(data);
-                string text;
-                try {
-                    text = encoding.GetString(data);
-                } catch (DecoderFallbackException) {
-                    text = RubyEncoding.UTF8.EscapingEncoding.GetString(data);
-                }
-                return new SourceCodeReader(new StringReader(text), encoding);
+
+            // Bytes that are not of the source's encoding (UTF-8, or the magic comment's) are prism's to report, as the
+            // syntax error MRI gives for them ("invalid multibyte character"), so they have to survive being read: they are
+            // decoded to the escapes RubyEncoding.EscapingEncoding turns back into the same bytes, which is what the parser
+            // is handed (PrismAstBridge.ParseText). Decoding them strictly threw a bare DecoderFallbackException.
+            // The stream seeks (see GetSourceReader above), so the rest of it is read into an array of its size rather than
+            // grown in a MemoryStream and copied out.
+            var data = new byte[checked((int)(stream.Length - stream.Position))];
+            stream.ReadExactly(data);
+            string text;
+            try {
+                text = encoding.GetString(data);
+            } catch (DecoderFallbackException) {
+                text = RubyEncoding.GetRubyEncoding(encoding).EscapingEncoding.GetString(data);
             }
-            return new SourceCodeReader(new StreamReader(stream, encoding, false), encoding);
+            return new SourceCodeReader(new StringReader(text), encoding);
         }
 
         /// <summary>

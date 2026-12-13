@@ -47,16 +47,18 @@ namespace IronRuby.Aot {
 
         internal static bool IsLiteral(object value, Type type) {
             if (value == null) return true;
+            // A primitive, a string or an enum is emitted as IL (ldc, ldstr) only as a constant of its own type. One typed as
+            // object - a numeric literal's one shared box (Literal.TransformReadCore) - is a box the code holds, which the
+            // expression compiler cannot emit: it is kept in a field (ConstantField), one box for every evaluation as at run time.
             switch (Type.GetTypeCode(value.GetType())) {
                 case TypeCode.Boolean: case TypeCode.SByte: case TypeCode.Byte: case TypeCode.Int16:
                 case TypeCode.UInt16: case TypeCode.Int32: case TypeCode.UInt32: case TypeCode.Int64:
                 case TypeCode.UInt64: case TypeCode.Single: case TypeCode.Double: case TypeCode.String:
                 case TypeCode.Char: case TypeCode.Decimal:
-                    return true;
+                    return type == null || type == value.GetType();
             }
             if (value is Type t && !t.IsGenericParameter && t.Assembly is not System.Reflection.Emit.AssemblyBuilder) return true;
             if (value is MethodBase m && !(m is System.Reflection.Emit.DynamicMethod)) return true;
-            if (value.GetType().IsEnum) return true;
             return false;
         }
 

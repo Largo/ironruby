@@ -1008,13 +1008,13 @@ p defined?($census_ran)
 p IronRuby.jit_census(['/no/such/census.rb']).map { |m| m.key?(:error) }
 ", @"
 [""Point#add"", 4, true, nil, ""compiles"", nil, nil, ""Int""]
-[""Point#each"", 5, true, nil, ""never"", ""parameters"", ""uses its block"", nil]
+[""Point#each"", 5, true, nil, ""maybe"", ""emit"", ""yield in a body that does not resume"", nil]
 [""Point#log"", 6, true, nil, ""never"", ""parameters"", ""rest parameter"", nil]
 [""Point#safe"", 7, true, nil, ""maybe"", ""emit"", ""call: fetch/0"", nil]
 [""Point#dist"", 12, true, nil, ""maybe"", ""emit"", ""call: x/0"", nil]
 [""Point.zero"", 13, true, nil, ""compiles"", nil, nil, """"]
 [""Point#jump"", 14, true, nil, ""never"", ""screen"", ""Body"", nil]
-[""Object#top"", 22, true, nil, ""never"", ""screen"", ""MethodCall puts (self)"", nil]
+[""Object#top"", 22, true, nil, ""maybe"", ""emit"", ""call: puts/1"", nil]
 [""Object#rest"", 23, true, nil, ""compiles"", nil, nil, ""Obj""]
 [""Object#again"", 24, true, nil, ""never"", ""screen"", ""MethodCall again (self)"", nil]
 [""Object#twice"", 25, true, nil, ""compiles"", nil, nil, ""Int""]

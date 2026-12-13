@@ -1825,6 +1825,116 @@ class Hash
 end
 $jit_coerced = 0
 t('Hash#respond_to? removed') { [sp_case_range({ a: 1 }), $jit_coerced] }
+
+# endless and beginless ranges in a when: `(b..) === v' asks only `b <=> v', `(..e) === v' only
+# `v <=> e', which is the subject's own <=> - so a subject that is not a number is not answered by
+# the specialized test of a beginless range at all
+JIT_OPEN_LIMIT = 1000
+def sp_case_open(v)
+  case v
+  when ...0 then :negative
+  when 0..9 then :digit
+  when 10...100 then :tens
+  when JIT_OPEN_LIMIT.. then :big
+  else :other
+  end
+end
+def sp_case_open_int(v)
+  case v
+  when ..-1 then :negative
+  when 500.. then :big
+  when 100...  then :hundreds
+  else :small
+  end
+end
+def sp_case_open_float(x)
+  case x
+  when ...0 then :negative
+  when 1000.. then :big
+  else :middle
+  end
+end
+def sp_case_endless(v)
+  case v
+  when 5.. then :five_up
+  when String then :str
+  else :other
+  end
+end
+class JitCmp
+  include Comparable
+  def initialize(n) = @n = n
+  def <=>(o) = (@n <=> (o.is_a?(JitCmp) ? o.n : o))
+  def coerce(o) = [JitCmp.new(o), self]
+  attr_reader :n
+end
+JIT_OPEN_EDGES = [-2**70, -2**40, -1, 0, 9, 10, 99, 100, 999, 1000, 1001, 2**31 - 1, 2**31, 2**40, 2**70,
+                  -0.5, -0.0, 0.0, 9.5, 99.99, 100.0, 999.9, 1000.0, 1e30, -1e30, 0.0 / 0.0, 1.0 / 0, -1.0 / 0, 3r, 2000r, Complex(3, 0)]
+warm { |i| sp_case_open(JIT_RANGE_WARM[i % JIT_RANGE_WARM.size]) }
+warm { |i| sp_case_open_int(i - 100) }
+warm { |i| sp_case_open_float(i * 7.5 - 100.0) }
+warm { |i| sp_case_endless(JIT_RANGE_WARM[i % JIT_RANGE_WARM.size]) }
+t('case of open ranges, each kind') { JIT_MIX.map { |v| sp_case_open(v) } }
+t('case of open ranges, edges') { JIT_OPEN_EDGES.map { |v| sp_case_open(v) } }
+t('case of open ranges, an Integer subject') { JIT_OPEN_EDGES.map { |v| sp_case_open_int(v) } }
+t('case of open ranges, a Float subject') { JIT_OPEN_EDGES.map { |v| sp_case_open_float(v) } }
+t('case of open ranges, other subjects') { JIT_MIX.map { |v| [(sp_case_open_int(v) rescue $!.class), (sp_case_open_float(v) rescue $!.class)] } }
+t('case of an endless range, each kind') { (JIT_MIX + JIT_OPEN_EDGES).map { |v| sp_case_endless(v) } }
+t('case of open ranges, a Comparable') { [JitCmp.new(-3), JitCmp.new(5), JitCmp.new(5000)].map { |v| [sp_case_open(v), sp_case_endless(v), sp_case_open_int(v)] } }
+warm { |i| sp_case_open(i - 100); sp_case_endless(i) }
+t('case of open ranges, hot on Integers') { [JIT_OPEN_EDGES.map { |v| sp_case_open(v) }, JIT_MIX.map { |v| sp_case_endless(v) }] }
+class Symbol
+  def coerce(n)
+    $jit_coerced += 1
+    nil
+  end
+  def <=>(o)
+    $jit_coerced += 100
+    nil
+  end
+end
+$jit_coerced = 0
+t('open ranges, Symbol#coerce and #<=> defined') { [JIT_MIX.map { |v| [sp_case_open(v), sp_case_endless(v)] }, $jit_coerced] }
+warm { |i| sp_case_open(JIT_RANGE_WARM[i % JIT_RANGE_WARM.size]); sp_case_endless(JIT_RANGE_WARM[i % JIT_RANGE_WARM.size]) }
+$jit_coerced = 0
+t('open ranges, Symbol#coerce defined, hot again') { [JIT_MIX.map { |v| [sp_case_open(v), sp_case_endless(v)] }, $jit_coerced] }
+class Symbol
+  remove_method :coerce
+  remove_method :<=>
+end
+$jit_coerced = 0
+t('open ranges, Symbol#coerce removed') { [JIT_MIX.map { |v| [sp_case_open(v), sp_case_endless(v)] }, $jit_coerced] }
+class Range
+  alias_method :__jit_matrix_reqq2, :===
+  def ===(o)
+    o == 7 ? false : __jit_matrix_reqq2(o)
+  end
+end
+t('open ranges, Range#=== redefined') { [7, 8, -7, 5000].map { |v| [sp_case_open(v), sp_case_open_int(v), sp_case_endless(v), sp_case_open_float(v * 1.0)] } }
+class Range
+  alias_method :===, :__jit_matrix_reqq2
+end
+t('open ranges, Range#=== restored') { [7, 8, -7, 5000].map { |v| [sp_case_open(v), sp_case_open_int(v), sp_case_endless(v), sp_case_open_float(v * 1.0)] } }
+warm { |i| sp_case_open(i - 100); sp_case_open_int(i - 100); sp_case_endless(i); sp_case_open_float(i * 7.5 - 100.0) }
+class Integer
+  alias_method :__jit_matrix_icmp2, :<=>
+  def <=>(o) = (o == 77 || self == 77) ? -1 : __jit_matrix_icmp2(o)
+end
+t('open ranges, Integer#<=> redefined') { [77, 8, -7, 5000, 77.0].map { |v| [sp_case_open(v), sp_case_open_int(v), sp_case_endless(v)] } }
+class Integer
+  alias_method :<=>, :__jit_matrix_icmp2
+end
+t('open ranges, Integer#<=> restored') { [77, 8, -7, 5000, 77.0].map { |v| [sp_case_open(v), sp_case_open_int(v), sp_case_endless(v)] } }
+warm { |i| sp_case_open(i * 0.5 - 100); sp_case_endless(i * 0.5); sp_case_open_float(i * 7.5 - 100.0) }
+class Float
+  alias_method :__jit_matrix_fcmp2, :<=>
+  def <=>(o) = (self == 77.0) ? 1 : __jit_matrix_fcmp2(o)
+end
+t('open ranges, Float#<=> redefined') { [77.0, 8.0, -7.0, 5000.0, 77].map { |v| [sp_case_open(v), sp_case_endless(v), sp_case_open_float(v)] } }
+class Float
+  alias_method :<=>, :__jit_matrix_fcmp2
+end
+t('open ranges, Float#<=> restored') { [77.0, 8.0, -7.0, 5000.0, 77].map { |v| [sp_case_open(v), sp_case_endless(v), sp_case_open_float(v)] } }
 class Array
   alias_method :__jit_matrix_aeq, :==
   def ==(o)

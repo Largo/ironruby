@@ -106,7 +106,67 @@ namespace IronRuby.Runtime {
             // another thread could read the value right after the version was set but before the Value field was initialized.
             Value = newValue;
             Condition = new VersionAndModule(newVersion, newModule.Id);
+
+            // the modules read before at this version, for a site that sees a few modules in turn (`self::DEFAULT_PORT' of
+            // URI::HTTP and URI::HTTPS), where Condition holds the last one only: the method JIT's typed body finds each here
+            // (JitRuntime.ExpressionQualifiedConstant), and the generic read too (RubyOps.GetExpressionQualifiedConstant)
+            var recent = Recent;
+            var kept = new RecentRead[Math.Min(recent.Length + 1, RecentCount)];
+            kept[0] = new RecentRead(newModule.Context, newModule.Id, newVersion, newValue);
+            int k = 1;
+            foreach (var read in recent) {
+                if (k < kept.Length && read.Version == newVersion && !(read.ModuleId == newModule.Id && read.Context == newModule.Context)) {
+                    kept[k++] = read;
+                }
+            }
+            if (k < kept.Length) {
+                Array.Resize(ref kept, k);
+            }
+            Recent = kept;
         }
+
+        internal const int RecentCount = 4;
+
+        /// <summary>
+        /// IR_QUALIFIED_CONSTANT_RECENT=0: the generic read of `expr::C' takes the last module's value only (Condition), and
+        /// looks any other module's up again under the class hierarchy lock, as before.
+        /// </summary>
+        internal static readonly bool RecentReadsEnabled = Environment.GetEnvironmentVariable("IR_QUALIFIED_CONSTANT_RECENT") != "0";
+
+        /// <summary>
+        /// The value the site read for <paramref name="module"/> at the runtime's current constant version - the last read's or
+        /// one of the few before it (Recent) - as Update stored it, or null. Without the lock: an entry is never changed, and
+        /// carries the version it was read at, which any change to any constant moves on (RubyContext.ConstantAccessVersion),
+        /// so a read that finds an entry of the current version finds what a lookup under the lock would find now, as
+        /// Condition's test does.
+        /// </summary>
+        internal object TryGetRecent(RubyModule/*!*/ module) {
+            int version = module.Context.ConstantAccessVersion;
+            foreach (var read in Recent) {
+                if (read.ModuleId == module.Id && read.Version == version && read.Context == module.Context) {
+                    return read.Value;
+                }
+            }
+            return null;
+        }
+
+        internal sealed class RecentRead {
+            // the runtime the module is of: module ids and constant versions are each runtime's own, and the module a site reads
+            // the constant of may be another runtime's
+            internal readonly RubyContext/*!*/ Context;
+            internal readonly int ModuleId, Version;
+            internal readonly object/*!*/ Value;
+
+            internal RecentRead(RubyContext/*!*/ context, int moduleId, int version, object/*!*/ value) {
+                Context = context;
+                ModuleId = moduleId;
+                Version = version;
+                Value = value;
+            }
+        }
+
+        // replaced whole, never changed in place
+        internal volatile RecentRead[]/*!*/ Recent = new RecentRead[0];
     }
 
     public sealed class ExpressionQualifiedIsDefinedConstantSiteCache {

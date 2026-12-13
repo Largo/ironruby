@@ -1094,6 +1094,7 @@ namespace IronRuby.StandardLibrary.Zlib {
             }
 
             [RubyConstructor]
+            [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
             public static Inflate/*!*/ Create(ConversionStorage<int>/*!*/ fixnumCast, RubyClass/*!*/ self, [Optional]object windowBits) {
                 return new Inflate(OptionalInt(fixnumCast, windowBits, MAX_WBITS));
             }
@@ -1259,6 +1260,7 @@ namespace IronRuby.StandardLibrary.Zlib {
             }
 
             [RubyConstructor]
+            [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
             public static Deflate/*!*/ Create(ConversionStorage<int>/*!*/ fixnumCast, RubyClass/*!*/ self,
                 [Optional]object level, [Optional]object windowBits, [Optional]object memLevel, [Optional]object strategy) {
 

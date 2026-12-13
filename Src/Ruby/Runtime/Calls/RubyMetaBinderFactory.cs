@@ -50,6 +50,9 @@ namespace IronRuby.Runtime.Calls {
         // (typeof(action)) => binder:
         private readonly ConcurrentDictionary<Type, RubyConversionAction>/*!*/ _conversionActions = new();
 
+        // (typeof(action), the callee's frame label) => binder, created on first use (see Conversion<TAction>(string)):
+        private ConcurrentDictionary<(Type Type, string Label), RubyConversionAction> _labelledConversionActions;
+
         // (CompositeConversion) => binder; an array, read without a lock, as CompositeConversionAction.Make asks on every call:
         private readonly CompositeConversionAction[]/*!*/ _compositeConversionActions = new CompositeConversionAction[Enum.GetValues<CompositeConversion>().Length];
 
@@ -91,6 +94,31 @@ namespace IronRuby.Runtime.Calls {
 
         public TAction/*!*/ Conversion<TAction>() where TAction : RubyConversionAction, new() {
             return (TAction)_conversionActions.GetOrAdd(typeof(TAction), static (_, context) => new TAction() { Context = context }, _context);
+        }
+
+        /// <summary>
+        /// The conversion of an argument of the library method <paramref name="calleeLabel"/> names, which raises its errors
+        /// in that method's frame (RubyConversionAction.CalleeLabel); the runtime's one binder with a null label. A binder
+        /// per method, not a copy of the runtime's: a copy would share its rule cache, and with it rules whose errors lack the frame.
+        /// </summary>
+        public TAction/*!*/ Conversion<TAction>(string calleeLabel) where TAction : RubyConversionAction, new() {
+            if (calleeLabel == null) {
+                return Conversion<TAction>();
+            }
+            return (TAction)GetOrCreate(ref _labelledConversionActions, (typeof(TAction), calleeLabel),
+                static (key, context) => new TAction() { Context = context, CalleeLabel = key.Item2 });
+        }
+
+        public CompositeConversionAction/*!*/ CompositeConversion(CompositeConversion conversion, string calleeLabel) {
+            if (calleeLabel == null) {
+                return CompositeConversion(conversion);
+            }
+            return (CompositeConversionAction)GetOrCreate(ref _labelledConversionActions, (typeof(CompositeConversionAction), calleeLabel + "\0" + (int)conversion),
+                (key, context) => {
+                    var action = CompositeConversionAction.Create(context, conversion);
+                    action.CalleeLabel = calleeLabel;
+                    return action;
+                });
         }
 
         public CompositeConversionAction/*!*/ CompositeConversion(CompositeConversion conversion) {

@@ -556,14 +556,22 @@ namespace IronRuby.Builtins {
         }
 
         [RubyConstructor]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static RubyTime/*!*/ Create(RubyContext/*!*/ context, RubyClass/*!*/ self) {
-            return NowInternal(context, self, null);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            RubyTime kept = NowInternal(context, self, null);
+            GC.KeepAlive(context);
+            return kept;
         }
 
         [RubyConstructor]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static RubyTime/*!*/ Create(RubyContext/*!*/ context, RubyClass/*!*/ self, [NotNull]params object[]/*!*/ args) {
-            return CreateFromComponents(context, self, args);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            RubyTime kept = CreateFromComponents(context, self, args);
+            GC.KeepAlive(context);
+            return kept;
         }
 
         // Reinitialization. Not called when a factory/non-default ctor is called.
@@ -1719,18 +1727,30 @@ namespace IronRuby.Builtins {
         #region round, floor, ceil
 
         [RubyMethod("round")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static RubyTime/*!*/ Round(RubyContext/*!*/ context, RubyTime/*!*/ self, [Optional]object ndigits) {
-            return RoundTo(context, self, ndigits, 0);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            RubyTime kept = RoundTo(context, self, ndigits, 0);
+            GC.KeepAlive(context);
+            return kept;
         }
 
         [RubyMethod("floor")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static RubyTime/*!*/ Floor(RubyContext/*!*/ context, RubyTime/*!*/ self, [Optional]object ndigits) {
-            return RoundTo(context, self, ndigits, -1);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            RubyTime kept = RoundTo(context, self, ndigits, -1);
+            GC.KeepAlive(context);
+            return kept;
         }
 
         [RubyMethod("ceil")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static RubyTime/*!*/ Ceil(RubyContext/*!*/ context, RubyTime/*!*/ self, [Optional]object ndigits) {
-            return RoundTo(context, self, ndigits, 1);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            RubyTime kept = RoundTo(context, self, ndigits, 1);
+            GC.KeepAlive(context);
+            return kept;
         }
 
         private static RubyTime/*!*/ RoundTo(RubyContext/*!*/ context, RubyTime/*!*/ self, object ndigits, int mode) {

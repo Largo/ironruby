@@ -567,7 +567,7 @@ end
 
         /// <summary>
         /// Single-letter switches cluster as in MRI's proc_options, which reads a cluster a letter at a time: -cw is
-        /// -c -w, -wr lib is -w -r lib, -W takes a digit or nothing before the rest goes on (-Wx is -W -x, -W0c is
+        /// -c -w, -yc is -y -c, -wr lib is -w -r lib, -W takes a digit or nothing before the rest goes on (-Wx is -W -x, -W0c is
         /// -W0 -c), and -K a letter (-cKe is -c -Ke). CRuby's TestRubyOptions#test_syntax_check, #test_warning and
         /// #test_assignment_in_conditional run them.
         /// </summary>
@@ -589,6 +589,14 @@ end
 
             options = ParseRubyOptions("-cKe", "-e", "1").Options;
             Assert((bool)options["CheckSyntaxOnly"] && ((RubyEncoding)options["DefaultEncoding"]).Name == "EUC-JP");
+
+            // -y and -U take no argument either: `ruby -yc' says "Syntax OK", -yw parses quietly, -Uw is -U -w
+            options = ParseRubyOptions("-yc", "-e", "1").Options;
+            Assert((bool)options["CheckSyntaxOnly"] && !options.ContainsKey("SyntaxCheckQuiet"));
+            options = ParseRubyOptions("-yw", "-e", "1").Options;
+            Assert((bool)options["SyntaxCheckQuiet"] && (int)options["Verbosity"] == 2);
+            options = ParseRubyOptions("-Uw", "-e", "1").Options;
+            Assert((string)options["InternalEncoding"] == "UTF-8" && (int)options["Verbosity"] == 2);
         }
 
         /// <summary>
@@ -724,6 +732,76 @@ end
         }
 
         /// <summary>
+        /// --verbose is -v without the version and without -w's warning categories: $VERBOSE is true, and with neither -e
+        /// nor a script the run ends there, as MRI's process_options returns before it would read the standard input. A -v
+        /// after it is nothing. RUBYOPT's -w, -W and -v give way to the command line's, while --verbose and -d set $VERBOSE
+        /// from either: only the first three look at MRI's opt->warning. The cases are CRuby 4.0's.
+        /// </summary>
+        public void HostingVerboseSwitch1() {
+            // the parser forgets the LanguageSetup it was given once Parse returns
+            IronRuby.Hosting.RubyConsoleOptions console = null;
+            IDictionary<string, object> options = null;
+            Action<string[]> parse = args => {
+                var parser = new IronRuby.Hosting.RubyOptionsParser();
+                var setup = Ruby.CreateRubySetup();
+                parser.Parse(args, new ScriptRuntimeSetup(), setup, PlatformAdaptationLayer.Default);
+                console = (IronRuby.Hosting.RubyConsoleOptions)parser.CommonConsoleOptions;
+                options = setup.Options;
+            };
+            Func<int> verbosity = () => (int)options["Verbosity"];
+            Func<bool> deprecated = () => ((List<string>)options["WarningCategoryFlags"]).Contains("deprecated");
+
+            string rubyopt = Environment.GetEnvironmentVariable("RUBYOPT");
+            try {
+                Environment.SetEnvironmentVariable("RUBYOPT", null);
+
+                parse(new[] { "--verbose" });
+                Assert(console.Exit && !console.PrintVersion && console.FileName == null && verbosity() == 2);
+                parse(new[] { "--verbose", "-c" });
+                Assert(console.Exit && console.FileName == null);
+                parse(new[] { "-v", "--verbose" });
+                Assert(console.Exit && console.PrintVersion);
+
+                parse(new[] { "--verbose", "-e", "1" });
+                Assert(!console.Exit && verbosity() == 2 && !deprecated());
+                parse(new[] { "--verbose", "-v", "-e", "1" });
+                Assert(!console.DisplayVersion && !deprecated());
+                parse(new[] { "--verbose", "-W0", "-e", "1" });
+                Assert(verbosity() == 0);
+                parse(new[] { "-W0", "--verbose", "-e", "1" });
+                Assert(verbosity() == 2);
+
+                foreach (var c in new[] {
+                    // RUBYOPT, the command line, $VERBOSE's level
+                    new { RubyOpt = "-W0", Args = new[] { "--verbose" }, Level = 0 },
+                    new { RubyOpt = "--verbose", Args = new[] { "-W0" }, Level = 2 },
+                    new { RubyOpt = "-W0", Args = new[] { "-d" }, Level = 0 },
+                    new { RubyOpt = "-d", Args = new[] { "-W0" }, Level = 2 },
+                    new { RubyOpt = "-w", Args = new[] { "-W0" }, Level = 0 },
+                    new { RubyOpt = "-W1", Args = new[] { "-w" }, Level = 2 },
+                    new { RubyOpt = "-W0", Args = new[] { "-v" }, Level = 2 },
+                    new { RubyOpt = "-v", Args = new[] { "-W0" }, Level = 0 },
+                    new { RubyOpt = "-W0 -w", Args = new string[0], Level = 2 },
+                    new { RubyOpt = "--verbose -W0", Args = new string[0], Level = 0 },
+                    new { RubyOpt = "-W0", Args = new[] { "-W1", "--verbose" }, Level = 2 },
+                }) {
+                    Environment.SetEnvironmentVariable("RUBYOPT", c.RubyOpt);
+                    var args = new List<string>(c.Args);
+                    args.AddRange(new[] { "-e", "1" });
+                    parse(args.ToArray());
+                    Assert(verbosity() == c.Level);
+                }
+
+                // RUBYOPT=--verbose with no program ends the run too
+                Environment.SetEnvironmentVariable("RUBYOPT", "--verbose");
+                parse(new string[0]);
+                Assert(console.Exit);
+            } finally {
+                Environment.SetEnvironmentVariable("RUBYOPT", rubyopt);
+            }
+        }
+
+        /// <summary>
         /// MRI changes directory as it reads each -C, so a second -C is relative to the first (CRuby's
         /// TestRubyOptions#test_chdir); an absolute one replaces it.
         /// </summary>
@@ -746,6 +824,24 @@ end
                 message = e.Message;
             }
             Assert(message == "ruby: Can't chdir (fatal)");
+        }
+
+        /// <summary>
+        /// The console enters each -C's directory in turn, as MRI does as it reads the option, so the one it cannot
+        /// enter is named as written: `-C base -C x' says "ruby: Can't chdir to x (fatal)", not base/x.
+        /// </summary>
+        public void HostingChdirOption2() {
+            var parser = new IronRuby.Hosting.RubyOptionsParser();
+            string root = System.IO.Path.GetTempPath();
+            parser.Parse(new[] { "-C", "base", "-Csub", "-C", root, "-Cx", "-e", "1" }, new ScriptRuntimeSetup(), Ruby.CreateRubySetup(),
+                PlatformAdaptationLayer.Default);
+            var options = (IronRuby.Hosting.RubyConsoleOptions)parser.CommonConsoleOptions;
+            Assert(String.Join("|", options.ChangeDirectorySteps) == "base|sub|" + root + "|x");
+            Assert(options.ChangeDirectory == System.IO.Path.Combine(root, "x"));
+
+            parser = new IronRuby.Hosting.RubyOptionsParser();
+            parser.Parse(new[] { "-e", "1" }, new ScriptRuntimeSetup(), Ruby.CreateRubySetup(), PlatformAdaptationLayer.Default);
+            Assert(((IronRuby.Hosting.RubyConsoleOptions)parser.CommonConsoleOptions).ChangeDirectorySteps.Count == 0);
         }
 
         public void Interactive1() {
@@ -941,6 +1037,514 @@ end
             Assert(props.Count == 1);
             props[0].SetValue(obj, "abc");
             Assert(Engine.Operations.InvokeMember(obj, "a").Equals("abc"));
+        }
+
+        /// <summary>
+        /// A switch MRI's proc_options does not know is "invalid option", not the name of the script: a long option named
+        /// whole, a short one by its letter, escaped if it cannot be printed. A lone "-\r" (a shebang line with DOS line
+        /// ends) is nothing, and -S still names its script. CRuby's TestRubyOptions#test_invalid_option and #test_debug.
+        /// </summary>
+        public void HostingInvalidSwitch1() {
+            foreach (var pair in new[] {
+                new[] { "--foobarbazqux", "--foobarbazqux" }, new[] { "-Z", "-Z" }, new[] { "-Zabc", "-Z" },
+                new[] { "-\x01", "-\\x01" }, new[] { "-\rx", "-\\r" }, new[] { "--debug-", "--debug-" }, new[] { "--debugx", "--debugx" },
+                new[] { "--versionx", "--versionx" }, new[] { "-wZ", "-Z" },
+                new[] { "--jit=1", "--jit=1" }, new[] { "--jitx", "--jitx" }, new[] { "--yjitx", "--yjitx" }, new[] { "--yjit-", "--yjit-" },
+                new[] { "--crash-reportx", "--crash-reportx" }, new[] { "--enable-", "--enable-" }, new[] { "--enablex", "--enablex" },
+                new[] { "--disable-", "--disable-" },
+            }) {
+                string message = null;
+                try {
+                    ParseRubyOptions(pair[0], "-e", "1");
+                } catch (Microsoft.Scripting.Hosting.Shell.InvalidOptionException e) {
+                    message = e.Message;
+                }
+                Assert(message == "ruby: invalid option " + pair[1] + "  (-h will show valid options) (RuntimeError)");
+            }
+            Assert((string)ParseRubyOptions("-\r", "-e", "1").Options["MainFile"] == "-e");
+            Assert((string)ParseRubyOptions("-e", "1", "--", "--foo").Options["MainFile"] == "-e");
+            Assert((string)ParseRubyOptions("-e", "1", "x", "--foo").Options["MainFile"] == "-e");
+        }
+
+        /// <summary>
+        /// An invalid switch's character is named as MRI's proc_options does: as it is when Onigmo's [[:graph:]] holds it,
+        /// else as ruby_escaped_char writes it (\c? for DEL), else its code point in "\x%.2x" (lowercase, as many digits as
+        /// it needs). A U+FFFD that is not on the process's command line as invalid UTF-8 is a character like any other.
+        /// Messages are CRuby 4.0.10's.
+        /// </summary>
+        public void HostingInvalidSwitch2() {
+            foreach (var pair in new[] {
+                new[] { "-\x1f", "-\\x1f" }, new[] { "-\x7f", "-\\c?" }, new[] { "-\x1b", "-\\e" }, new[] { "-\u00a0", "-\\xa0" },
+                new[] { "-\u0085", "-\\x85" }, new[] { "-\u2028", "-\\x2028" }, new[] { "-\U0010FFFF", "-\\x10ffff" },
+                new[] { "-\u200b", "-\u200b" }, new[] { "-\ufeff", "-\ufeff" }, new[] { "-\u00e9", "-\u00e9" },
+                new[] { "-\U0001F600", "-\U0001F600" }, new[] { "-\ufffd", "-\ufffd" }, new[] { "- ", "-\\x20" },
+            }) {
+                Assert(OptionError(pair[0], "-e", "1") == "ruby: invalid option " + pair[1] + "  (-h will show valid options) (RuntimeError)");
+            }
+        }
+
+        /// <summary>
+        /// --copyright prints RUBY_COPYRIGHT and ends the run. What MRI's process_options prints comes in its order: the usage
+        /// alone (-h, --help, --dump=usage), else the version, -v's or --version's (which then ends the run), else
+        /// --copyright's text, after -v's version. CRuby 4.0.10: `ruby -v --copyright` prints both, `ruby --version
+        /// --copyright` and `ruby -v -h` one each.
+        /// </summary>
+        public void HostingCopyrightOption1() {
+            Func<string[], IronRuby.Hosting.RubyConsoleOptions> parse = args => {
+                var parser = new IronRuby.Hosting.RubyOptionsParser();
+                parser.Parse(args, new ScriptRuntimeSetup(), Ruby.CreateRubySetup(), PlatformAdaptationLayer.Default);
+                return (IronRuby.Hosting.RubyConsoleOptions)parser.CommonConsoleOptions;
+            };
+            var options = parse(new[] { "--copyright", "-e", "1" });
+            Assert(options.PrintCopyright && options.PrintVersion && options.Exit && !options.DisplayVersion);
+            options = parse(new[] { "--dump=c" });
+            Assert(options.PrintCopyright && options.Exit);
+            options = parse(new[] { "-v", "--copyright" });
+            Assert(options.PrintCopyright && options.PrintVersion && options.DisplayVersion);
+            options = parse(new[] { "--copyright", "--version" });
+            Assert(!options.PrintCopyright && options.PrintVersion && options.Exit);
+            foreach (var args in new[] { new[] { "-h", "--copyright" }, new[] { "-v", "-h" }, new[] { "--version", "--help" }, new[] { "--dump=v,u" } }) {
+                options = parse(args);
+                Assert(options.PrintUsage && !options.PrintVersion && !options.PrintCopyright && !options.DisplayVersion);
+            }
+        }
+
+        /// <summary>
+        /// MRI's JIT switches (--jit, --yjit, --zjit and their --yjit-x and --zjit-x settings) and --crash-report, whose
+        /// template takes the next word too, are taken and do nothing, on the command line and in RUBYOPT; IronRuby's JIT
+        /// is the CLR's. CRuby 4.0 runs the program after each.
+        /// </summary>
+        public void HostingIgnoredSwitches1() {
+            foreach (var arg in new[] { "--jit", "--yjit", "--zjit", "--yjit-call-threshold=1", "--zjit-call-threshold=1", "--crash-report=x" }) {
+                Assert((string)ParseRubyOptions(arg, "-e", "1").Options["MainFile"] == "-e");
+            }
+            // the x is the template, not the script
+            Assert((string)ParseRubyOptions("--crash-report", "x", "-e", "1").Options["MainFile"] == "-e");
+
+            foreach (var args in new[] { new[] { "--crash-report=", "-e", "1" }, new[] { "-e", "1", "--crash-report" } }) {
+                string message = null;
+                try {
+                    ParseRubyOptions(args);
+                } catch (Microsoft.Scripting.Hosting.Shell.InvalidOptionException e) {
+                    message = e.Message;
+                }
+                Assert(message == "ruby: missing argument for --crash-report (RuntimeError)");
+            }
+
+            string rubyopt = Environment.GetEnvironmentVariable("RUBYOPT");
+            try {
+                foreach (var value in new[] { "--jit", "--yjit-call-threshold=1", "--crash-report=x", "--crash-report x", "--zjit" }) {
+                    Environment.SetEnvironmentVariable("RUBYOPT", value);
+                    Assert((string)ParseRubyOptions("-e", "1").Options["MainFile"] == "-e");
+                }
+                Environment.SetEnvironmentVariable("RUBYOPT", "--jit=1");
+                string message = null;
+                try {
+                    ParseRubyOptions("-e", "1");
+                } catch (Microsoft.Scripting.Hosting.Shell.InvalidOptionException e) {
+                    message = e.Message;
+                }
+                Assert(message == "ruby: invalid option --jit=1  (-h will show valid options) (RuntimeError)");
+            } finally {
+                Environment.SetEnvironmentVariable("RUBYOPT", rubyopt);
+            }
+        }
+
+        /// <summary>
+        /// -0 reads at most three octal digits, and what follows them is more switches, as in MRI's proc_options (scan_oct):
+        /// -0e is -0 -e, -0141e is -0141 -e. CRuby's TestRubyOptions#test_separator.
+        /// </summary>
+        public void HostingSeparatorCluster1() {
+            var options = ParseRubyOptions("-0e", "1").Options;
+            Assert((string)options["InputRecordSeparator"] == "\0" && (string)options["MainFile"] == "-e");
+            options = ParseRubyOptions("-0141e", "1").Options;
+            Assert((string)options["InputRecordSeparator"] == "a" && (string)options["MainFile"] == "-e");
+            options = ParseRubyOptions("-00", "-e", "1").Options;
+            Assert((string)options["InputRecordSeparator"] == "");
+            string message = null;
+            try {
+                ParseRubyOptions("-01414", "-e", "1");
+            } catch (Microsoft.Scripting.Hosting.Shell.InvalidOptionException e) {
+                message = e.Message;
+            }
+            Assert(message == "ruby: invalid option -4  (-h will show valid options) (RuntimeError)");
+        }
+
+        /// <summary>
+        /// --parser=prism and --parser=parse.y are accepted (IronRuby parses with prism either way), --parser takes the next
+        /// word, and any other parser is "unknown parser", as in MRI 3.3 on. CRuby's TestRubyOptions#test_parser_flag.
+        /// </summary>
+        public void HostingParserOption1() {
+            ParseRubyOptions("--parser=prism", "-e", "1");
+            ParseRubyOptions("--parser=parse.y", "-e", "1");
+            ParseRubyOptions("--parser", "prism", "-e", "1");
+            foreach (var pair in new[] {
+                new[] { "--parser=notreal", "ruby: unknown parser notreal (RuntimeError)" },
+                new[] { "--parser", "ruby: missing argument for --parser (RuntimeError)" },
+            }) {
+                string message = null;
+                try {
+                    if (pair[0] == "--parser") {
+                        ParseRubyOptions(pair[0]);
+                    } else {
+                        ParseRubyOptions(pair[0], "-e", "1");
+                    }
+                } catch (Microsoft.Scripting.Hosting.Shell.InvalidOptionException e) {
+                    message = e.Message;
+                }
+                Assert(message == pair[1]);
+            }
+        }
+
+        /// <summary>
+        /// --debug=feature,... and --debug-feature name MRI's debugging aids, of which there is one, frozen-string-literal
+        /// (or frozen_string_literal); an empty --debug= is --debug. CRuby's TestRubyOptions#test_frozen_string_literal_debug.
+        /// </summary>
+        public void HostingDebugFeatures1() {
+            foreach (var option in new[] { "--debug=frozen-string-literal", "--debug=frozen_string_literal", "--debug-frozen-string-literal", "--debug-frozen_string_literal" }) {
+                var options = ParseRubyOptions(option, "-e", "1").Options;
+                Assert((bool)options["DebugFrozenStringLiteral"] && !options.ContainsKey("DebugVariable"));
+            }
+            Assert((bool)ParseRubyOptions("--debug=", "-e", "1").Options["DebugVariable"]);
+        }
+
+        /// <summary>
+        /// -y and --yydebug (MRI's parse.y trace, which prism has not) parse the program and neither run it nor print
+        /// anything, unless -c asks for "Syntax OK"; --dump=syntax is -c and --dump=yydebug -y, and a dump of MRI's own (a
+        /// parse tree, instructions) is refused. CRuby's TestRubyOptions#test_dump_syntax_with_rflag and
+        /// #test_dump_yydebug_with_rflag.
+        /// </summary>
+        public void HostingDumpOption1() {
+            foreach (var args in new[] { new[] { "-y", "-e", "1" }, new[] { "--yydebug", "-e", "1" }, new[] { "--dump=yydebug", "-e", "1" }, new[] { "--dump", "y", "-e", "1" } }) {
+                var options = ParseRubyOptions(args).Options;
+                Assert((bool)options["CheckSyntaxOnly"] && (bool)options["SyntaxCheckQuiet"]);
+            }
+            foreach (var args in new[] { new[] { "-c", "-y", "-e", "1" }, new[] { "-y", "-c", "-e", "1" }, new[] { "--dump=syntax,yydebug", "-e", "1" }, new[] { "--dump=syntax", "-e", "1" } }) {
+                var options = ParseRubyOptions(args).Options;
+                Assert((bool)options["CheckSyntaxOnly"] && !options.ContainsKey("SyntaxCheckQuiet"));
+            }
+            Assert(!ParseRubyOptions("--dump=+error_tolerant", "-e", "1").Options.ContainsKey("CheckSyntaxOnly"));
+            string message = null;
+            try {
+                ParseRubyOptions("--dump=parsetree+error_tolerant", "-e", "1");
+            } catch (Microsoft.Scripting.Hosting.Shell.InvalidOptionException e) {
+                message = e.Message;
+            }
+            Assert(message == "ruby: --dump=parsetree is not supported (RuntimeError)");
+        }
+
+        private static string/*!*/ OptionWarnings(params string[]/*!*/ args) {
+            var saved = Console.Error;
+            var error = new System.IO.StringWriter();
+            Console.SetError(error);
+            try {
+                ParseRubyOptions(args);
+            } finally {
+                Console.SetError(saved);
+            }
+            // Console.Error.WriteLine ends a line with Environment.NewLine, "\r\n" on Windows
+            return error.ToString().Replace("\r\n", "\n");
+        }
+
+        private static string OptionError(params string[]/*!*/ args) {
+            try {
+                ParseRubyOptions(args);
+            } catch (Microsoft.Scripting.Hosting.Shell.InvalidOptionException e) {
+                return e.Message;
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// --enable, --disable, --debug and --dump read their names as MRI's NAME_MATCH_P (ruby.c's name_match_p) does: a
+        /// word names the first name of the list it begins, its case aside, and a '-' or '_' in it goes on from the name's
+        /// next '-' or '_' (--dump's names are matched with a '-' after them, so the rest of the word after one matches
+        /// anything). Words are separated by commas and white space; an empty --enable= or --dump= is a missing argument.
+        /// --dump's +modifiers, with-x and without-x among them, are warned about when MRI knows none of their names.
+        /// Outputs are CRuby 4.0.10's.
+        /// </summary>
+        public void HostingOptionNameMatch1() {
+            foreach (var word in new[] { "fro", "Frozen", "FROZEN", "frozen-s-l", "f_s", "frozen_", "frozen-string-literal" }) {
+                Assert(IronRuby.Hosting.RubyOptionsParser.NameMatches("frozen_string_literal", word));
+            }
+            foreach (var word in new[] { "fs", "frozen-literal", "frozen--string", "frozen_string_literalx", "", "-frozen" }) {
+                Assert(!IronRuby.Hosting.RubyOptionsParser.NameMatches("frozen_string_literal", word));
+            }
+            foreach (var word in new[] { "par-se", "pars-etree", "parsetree-", "parse_tree", "PARSE", "p-t" }) {
+                Assert(IronRuby.Hosting.RubyOptionsParser.NameMatches("parsetree-", word));
+            }
+            Assert(!IronRuby.Hosting.RubyOptionsParser.NameMatches("version-", "versionx"));
+
+            Assert((int)ParseRubyOptions("--enable=fro", "-e", "1").Options["FrozenStringLiteral"] == 1);
+            Assert((int)ParseRubyOptions("--disable=f-s-l", "-e", "1").Options["FrozenStringLiteral"] == -1);
+            Assert((int)ParseRubyOptions("--enable", "gems Frozen", "-e", "1").Options["FrozenStringLiteral"] == 1);
+            Assert((int)ParseRubyOptions("--enable-frozen", "-e", "1").Options["FrozenStringLiteral"] == 1);
+            Assert((int)ParseRubyOptions("--enable=,frozen,", "-e", "1").Options["FrozenStringLiteral"] == 1);
+            Assert((bool)ParseRubyOptions("--debug=FROZEN", "-e", "1").Options["DebugFrozenStringLiteral"]);
+            Assert((bool)ParseRubyOptions("--debug=f-s-l", "-e", "1").Options["DebugFrozenStringLiteral"]);
+            Assert(OptionWarnings("--debug=f-s-l x", "-e", "1") ==
+                "ruby: warning: unknown argument for --debug: 'x'\nruby: warning: debug features are [frozen_string_literal].\n");
+            Assert((bool)ParseRubyOptions("--dump=s", "-e", "1").Options["CheckSyntaxOnly"]);
+            Assert((bool)ParseRubyOptions("--dump=Syn-x", "-e", "1").Options["CheckSyntaxOnly"]);
+            Assert((bool)ParseRubyOptions("--dump", "y", "-e", "1").Options["SyntaxCheckQuiet"]);
+            Assert(OptionError("--dump=par-se", "-e", "1") == "ruby: --dump=parsetree is not supported (RuntimeError)");
+            Assert(OptionError("--dump=i", "-e", "1") == "ruby: --dump=insns is not supported (RuntimeError)");
+            Assert(OptionError("--dump=", "-e", "1") == "ruby: missing argument for --dump (RuntimeError)");
+            Assert(OptionError("--enable=", "-e", "1") == "ruby: missing argument for --enable (RuntimeError)");
+            Assert(OptionError("--disable=", "-e", "1") == "ruby: missing argument for --disable (RuntimeError)");
+            Assert(OptionWarnings("--dump=,", "-e", "1") == "");
+
+            Assert(OptionWarnings("--enable=frozen,e,d,s,r,y,z,j,all", "-e", "1") == "");
+            Assert(OptionWarnings("--disable=x", "-e", "1") ==
+                "ruby: warning: unknown argument for --disable: 'x'\n" +
+                "ruby: warning: features are [gems, error_highlight, did_you_mean, syntax_suggest, rubyopt, frozen_string_literal, yjit, zjit].\n");
+            Assert(OptionWarnings("--debug=fs", "-e", "1") ==
+                "ruby: warning: unknown argument for --debug: 'fs'\nruby: warning: debug features are [frozen_string_literal].\n");
+            Assert(OptionWarnings("--dump=versionx", "-e", "1") == "ruby: warning: don't know how to dump 'versionx',\n" +
+                "ruby: warning: but only [version, copyright, usage, help, yydebug, syntax, parsetree, insns].\n");
+            Assert(OptionWarnings("--dump=s+x,-y,+comment,s+-optimize+e", "-e", "1") ==
+                "ruby: warning: don't know how to dump with 'x'\nruby: warning: don't know how to dump without 'y'\n");
+            Assert(OptionWarnings("--dump=s+without-x+with-y+w-e+wi-x", "-e", "1") ==
+                "ruby: warning: don't know how to dump without '-x'\nruby: warning: don't know how to dump with '-y'\n" +
+                "ruby: warning: don't know how to dump with '-e'\nruby: warning: don't know how to dump with '-x'\n");
+            Assert(OptionWarnings("--dump=s++", "-e", "1") ==
+                "ruby: warning: don't know how to dump with ''\nruby: warning: don't know how to dump with ''\n");
+        }
+
+        /// <summary>
+        /// -S is a switch of the cluster, as in MRI's proc_options (-Sw is -S -w): the script, the first argument that is no
+        /// switch (or the first after "--"), is looked for in RUBYPATH and PATH, a leading ~ in them being $HOME. CRuby's
+        /// TestRequire#test_require_path_home_1 and _2 run it with a $HOME too long for a path, which is passed over with a warning.
+        /// </summary>
+        public void HostingSearchSwitch1() {
+            var options = ParseRubyOptions("-Sw", "-e", "1").Options;
+            Assert((int)options["Verbosity"] == 2 && (string)options["MainFile"] == "-e");
+
+            string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "ir-search-" + Guid.NewGuid().ToString("N"));
+            System.IO.Directory.CreateDirectory(dir);
+            string name = "script.rb";
+            System.IO.File.WriteAllText(System.IO.Path.Combine(dir, name), "");
+            string rubyPath = Environment.GetEnvironmentVariable("RUBYPATH"), home = Environment.GetEnvironmentVariable("HOME");
+            try {
+                Environment.SetEnvironmentVariable("RUBYPATH", dir);
+                options = ParseRubyOptions("-S", "-w", name, "arg").Options;
+                // the search joins the directory and the name with a '/' (RubyUtils.CombinePaths), on Windows too
+                string found = System.IO.Path.GetFileName(dir) + "/" + name;
+                Assert(((string)options["MainFile"]).EndsWith(found) && (int)options["Verbosity"] == 2);
+                Assert(((string[])options["Arguments"]).Length == 1);
+
+                // a script after "--" is looked for as one before it: `ruby -S -- name` does not run ./name
+                options = ParseRubyOptions("-S", "--", name, "arg").Options;
+                Assert(((string)options["MainFile"]).EndsWith(found) && ((string[])options["Arguments"]).Length == 1);
+                Assert((string)ParseRubyOptions("-S", "--", "-").Options["MainFile"] == "-");
+
+                // ~ is $HOME
+                Environment.SetEnvironmentVariable("HOME", dir);
+                Environment.SetEnvironmentVariable("RUBYPATH", "~");
+                options = ParseRubyOptions("-S", name).Options;
+                Assert(((string)options["MainFile"]).EndsWith(found));
+
+                // a directory that does not fit a path is passed over: the name is left as it is
+                Environment.SetEnvironmentVariable("HOME", String.Concat(System.Linq.Enumerable.Repeat("/foo", 1024)));
+                options = ParseRubyOptions("-S", name).Options;
+                Assert(((string)options["MainFile"]).EndsWith(name) && !((string)options["MainFile"]).Contains(System.IO.Path.GetFileName(dir)));
+
+                // a ~ with HOME empty is "/" (MRI's dln_find_1), not the current directory: its file of the name is not taken
+                string cwd = Environment.CurrentDirectory, otherDir = dir + "-cwd";
+                System.IO.Directory.CreateDirectory(otherDir);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(otherDir, name), "");
+                try {
+                    Environment.CurrentDirectory = otherDir;
+                    Environment.SetEnvironmentVariable("HOME", "");
+                    Environment.SetEnvironmentVariable("RUBYPATH", "~" + System.IO.Path.PathSeparator + dir);
+                    options = ParseRubyOptions("-S", name).Options;
+                    Assert(((string)options["MainFile"]).EndsWith(found));
+                } finally {
+                    Environment.CurrentDirectory = cwd;
+                    System.IO.Directory.Delete(otherDir, true);
+                }
+            } finally {
+                Environment.SetEnvironmentVariable("RUBYPATH", rubyPath);
+                Environment.SetEnvironmentVariable("HOME", home);
+                System.IO.Directory.Delete(dir, true);
+            }
+        }
+
+        /// <summary>
+        /// -S's search: an empty element of PATH is the current directory, where the name is found as it is (CRuby 4.0:
+        /// PATH=":dir" ruby -S prog.rb runs ./prog.rb, with $0 "prog.rb"), and it searches in -C's directory, which MRI has
+        /// already entered (PATH="sub2" ruby -C sub -S prog.rb runs sub/sub2/prog.rb, $0 "sub2/prog.rb", and so does -S -C sub).
+        /// </summary>
+        public void HostingSearchSwitch2() {
+            string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "ir-search-" + Guid.NewGuid().ToString("N"));
+            string sub = System.IO.Path.Combine(dir, "sub"), bin = System.IO.Path.Combine(dir, "bin");
+            System.IO.Directory.CreateDirectory(System.IO.Path.Combine(sub, "sub2"));
+            System.IO.Directory.CreateDirectory(bin);
+            string name = "prog.rb";
+            foreach (string d in new[] { dir, sub, bin, System.IO.Path.Combine(sub, "sub2") }) {
+                System.IO.File.WriteAllText(System.IO.Path.Combine(d, name), "");
+            }
+            string rubyPath = Environment.GetEnvironmentVariable("RUBYPATH"), path = Environment.GetEnvironmentVariable("PATH");
+            string cwd = Environment.CurrentDirectory;
+            char separator = System.IO.Path.PathSeparator;
+            try {
+                Environment.CurrentDirectory = dir;
+                Environment.SetEnvironmentVariable("RUBYPATH", null);
+
+                // an empty element, first, in the middle or last, is the current directory
+                Environment.SetEnvironmentVariable("PATH", separator + bin);
+                Assert((string)ParseRubyOptions("-S", name).Options["MainFile"] == name);
+                Environment.SetEnvironmentVariable("PATH", "nothere" + separator + separator + bin);
+                Assert((string)ParseRubyOptions("-S", name).Options["MainFile"] == name);
+                Environment.SetEnvironmentVariable("PATH", bin + separator);
+                Assert(((string)ParseRubyOptions("-S", name).Options["MainFile"]).EndsWith("bin/" + name));
+
+                // a relative directory is one in -C's, whichever side of -S it is on
+                Environment.SetEnvironmentVariable("PATH", "sub2");
+                Assert((string)ParseRubyOptions("-C", "sub", "-S", name).Options["MainFile"] == "sub2/" + name);
+                Assert((string)ParseRubyOptions("-S", "-C", "sub", name).Options["MainFile"] == "sub2/" + name);
+                Environment.SetEnvironmentVariable("PATH", "bin");
+                Assert((string)ParseRubyOptions("-S", name).Options["MainFile"] == "bin/" + name);
+                Assert((string)ParseRubyOptions("-C", "sub", "-S", name).Options["MainFile"] == name);
+                Environment.SetEnvironmentVariable("PATH", separator.ToString());
+                Assert((string)ParseRubyOptions("-C", "sub", "-S", name).Options["MainFile"] == name);
+            } finally {
+                Environment.CurrentDirectory = cwd;
+                Environment.SetEnvironmentVariable("RUBYPATH", rubyPath);
+                Environment.SetEnvironmentVariable("PATH", path);
+                System.IO.Directory.Delete(dir, true);
+            }
+        }
+
+        /// <summary>
+        /// The switches on the main script's #!...ruby line count as if given on the command line (MRI's moreswitches): -n,
+        /// -p, -l, -a, -w, -W with its level and -d remake the options before the script is parsed, and a word that is no
+        /// switch, or a -W:category, is passed over. CRuby's TestRubyOptions#test_flag_in_shebang runs `#!ruby -p`.
+        /// </summary>
+        public void ScriptLineSwitches1() {
+            var switches = IronRuby.Hosting.RubyCommandLine.ScriptLineSwitches("#!/usr/bin/env ruby -anl -W0");
+            Assert((bool)switches["AutoSplit"] && (bool)switches["LoopOverInput"] && (bool)switches["ChopLines"] &&
+                (int)switches["Verbosity"] == 0 && !switches.ContainsKey("PrintEachLine"));
+            switches = IronRuby.Hosting.RubyCommandLine.ScriptLineSwitches("#!ruby -p -d");
+            Assert((bool)switches["PrintEachLine"] && (bool)switches["LoopOverInput"] && (bool)switches["DebugVariable"] &&
+                (int)switches["Verbosity"] == 2);
+            Assert(IronRuby.Hosting.RubyCommandLine.ScriptLineSwitches("#!/bin/sh -e").Count == 0);
+            Assert(IronRuby.Hosting.RubyCommandLine.ScriptLineSwitches(null).Count == 0);
+            // -K takes the letter after it, and the cluster goes on: -Kun is -Ku -n
+            switches = IronRuby.Hosting.RubyCommandLine.ScriptLineSwitches("#!ruby -Kun -s -w");
+            Assert(switches.Count == 3 && (int)switches["Verbosity"] == 2 && (bool)switches["LoopOverInput"] &&
+                switches["DefaultEncoding"] == IronRuby.Builtins.RubyEncoding.UTF8);
+            // -W:category is no level, and the next word is read as usual
+            Assert(IronRuby.Hosting.RubyCommandLine.ScriptLineSwitches("#!/usr/bin/env ruby -W:no-deprecated").Count == 0);
+            switches = IronRuby.Hosting.RubyCommandLine.ScriptLineSwitches("#!/usr/bin/env ruby -W:performance -l");
+            Assert(switches.Count == 1 && (bool)switches["ChopLines"]);
+
+            Context.ApplyScriptLineSwitches(new System.Collections.Generic.Dictionary<string, object> {
+                { "ChopLines", true }, { "AutoSplit", true }, { "DebugVariable", true }
+            });
+            Assert(Context.RubyOptions.ChopLines && Context.RubyOptions.AutoSplit && !Context.RubyOptions.LoopOverInput);
+            TestOutput(@"p [$-l, $-a, $-p, $DEBUG, $-d]", @"[true, true, false, true, true]");
+        }
+
+        /// <summary>
+        /// A #! line's -v sets $VERBOSE (the version is not printed then), and its -K the encoding the script is read in
+        /// and, when the command line named none, Encoding.default_external; the letter after -K is taken whatever it is
+        /// (-Kxw is -w). The script is read in the external encoding's name, the command line's -E when it had one, as
+        /// MRI's prism_script_shebang_callback does, and a -K on the command line wins. Results are CRuby 4.0.10's.
+        /// </summary>
+        public void ScriptLineSwitches2() {
+            var switches = IronRuby.Hosting.RubyCommandLine.ScriptLineSwitches("#!ruby -v");
+            Assert(switches.Count == 1 && (int)switches["Verbosity"] == 2);
+            switches = IronRuby.Hosting.RubyCommandLine.ScriptLineSwitches("#!ruby -W0 -vw");
+            Assert(switches.Count == 1 && (int)switches["Verbosity"] == 2);
+            switches = IronRuby.Hosting.RubyCommandLine.ScriptLineSwitches("#!ruby -Kxw");
+            Assert(switches.Count == 1 && (int)switches["Verbosity"] == 2);
+            Assert(IronRuby.Hosting.RubyCommandLine.ScriptLineSwitches("#!ruby -K").Count == 0);
+            foreach (var pair in new[] { Tuple.Create("e", IronRuby.Builtins.RubyEncoding.EUCJP), Tuple.Create("S", IronRuby.Builtins.RubyEncoding.SJIS),
+                Tuple.Create("n", IronRuby.Builtins.RubyEncoding.Binary), Tuple.Create("A", IronRuby.Builtins.RubyEncoding.Binary) }) {
+                switches = IronRuby.Hosting.RubyCommandLine.ScriptLineSwitches("#!ruby -K" + pair.Item1);
+                Assert(switches.Count == 1 && switches["DefaultEncoding"] == pair.Item2);
+            }
+
+            switches = IronRuby.Hosting.RubyCommandLine.ScriptLineSwitches("#!ruby -Ke");
+            IronRuby.Hosting.RubyCommandLine.ApplyScriptLineKCode(Context, Context.RubyOptions, switches);
+            Assert(switches["DefaultEncoding"] == IronRuby.Builtins.RubyEncoding.EUCJP &&
+                Context.DefaultExternalEncoding == IronRuby.Builtins.RubyEncoding.EUCJP);
+
+            // -E on the command line: the script is read as its encoding, which stays the default external
+            var options = new IronRuby.Runtime.RubyOptions(new System.Collections.Generic.Dictionary<string, object> { { "ExternalEncoding", "ISO-8859-1" } });
+            switches = IronRuby.Hosting.RubyCommandLine.ScriptLineSwitches("#!ruby -Ks");
+            Context.DefaultExternalEncoding = IronRuby.Builtins.RubyEncoding.UTF8;
+            IronRuby.Hosting.RubyCommandLine.ApplyScriptLineKCode(Context, options, switches);
+            Assert(((IronRuby.Builtins.RubyEncoding)switches["DefaultEncoding"]).Name == "ISO-8859-1" &&
+                Context.DefaultExternalEncoding == IronRuby.Builtins.RubyEncoding.UTF8);
+
+            // -K on the command line: the #! line's is passed over
+            options = new IronRuby.Runtime.RubyOptions(new System.Collections.Generic.Dictionary<string, object> { { "DefaultEncoding", IronRuby.Builtins.RubyEncoding.UTF8 } });
+            switches = IronRuby.Hosting.RubyCommandLine.ScriptLineSwitches("#!ruby -Ke");
+            IronRuby.Hosting.RubyCommandLine.ApplyScriptLineKCode(Context, options, switches);
+            Assert(switches.Count == 0 && Context.DefaultExternalEncoding == IronRuby.Builtins.RubyEncoding.UTF8);
+        }
+
+        /// <summary>
+        /// -W:name for a category Ruby does not have warns, under the $VERBOSE of the switches before it, as MRI's rb_warn in
+        /// ruby.c does (CRuby's TestRubyOptions#test_warning and #test_rubyopt); -W:no-name names the category without "no-".
+        /// </summary>
+        public void HostingUnknownWarningCategory1() {
+            var saved = Console.Error;
+            foreach (var args in new[] { new[] { "-W:qux", "-e", "1" }, new[] { "-W:no-qux", "-e", "1" }, new[] { "-W0", "-W:qux", "-e", "1" },
+                new[] { "-W:qux", "-W0", "-e", "1" }, new[] { "-W:qux,deprecated", "-e", "1" }, new[] { "-W:deprecated", "-e", "1" } }) {
+                var error = new System.IO.StringWriter();
+                Console.SetError(error);
+                try {
+                    ParseRubyOptions(args);
+                } finally {
+                    Console.SetError(saved);
+                }
+                string expected = (args[0] == "-W0" || args[0] == "-W:deprecated") ? "" :
+                    "ruby: warning: unknown warning category: '" + (args[0] == "-W:qux,deprecated" ? "qux,deprecated" : "qux") + "'\n";
+                Assert(error.ToString() == expected, String.Join(" ", args) + ": " + error.ToString());
+            }
+        }
+
+        /// <summary>
+        /// A program read from stdin (`ruby - args`) has its #!...ruby line's switches taken as a script file's are, -s among
+        /// them (CRuby's TestRubyOptions#test_sflag): the line is the program's first, if it is a #! line that names ruby.
+        /// </summary>
+        public void StdinShebang1() {
+            Func<string, string> shebang = s => {
+                byte[] bytes = System.Text.Encoding.Latin1.GetBytes(s);
+                return IronRuby.Hosting.RubyCommandLine.StdinShebang(bytes, bytes.Length);
+            };
+            Assert(shebang("#!ruby -s\np $abc\n") == "#!ruby -s");
+            Assert(shebang("#!/usr/bin/env ruby -w\r\nx") == "#!/usr/bin/env ruby -w");
+            Assert(shebang("#!ruby -s") == "#!ruby -s");
+            Assert(shebang("#!/bin/sh\np 1\n") == null);
+            Assert(shebang("p 1\n#!ruby -s\n") == null);
+            Assert(shebang("#") == null);
+        }
+
+        /// <summary>
+        /// A feature --enable or --disable sets on the command line keeps that setting over RUBYOPT's (MRI's FEATURE_SET_RESTORE
+        /// in process_options), --enable=all and --disable=all included; one the command line does not name takes RUBYOPT's
+        /// (CRuby's TestRubyOptions#test_frozen_string_literal).
+        /// </summary>
+        public void HostingRubyOptFeatures1() {
+            string rubyopt = Environment.GetEnvironmentVariable("RUBYOPT");
+            Func<string, string[], object> frozen = (env, args) => {
+                Environment.SetEnvironmentVariable("RUBYOPT", env);
+                object value;
+                return ParseRubyOptions(args).Options.TryGetValue("FrozenStringLiteral", out value) ? value : null;
+            };
+            try {
+                Assert((int)frozen("--enable=frozen-string-literal", new[] { "--disable=frozen-string-literal", "-e", "1" }) == -1);
+                Assert((int)frozen("--disable=frozen-string-literal", new[] { "--enable=frozen_string_literal", "-e", "1" }) == 1);
+                Assert((int)frozen("--enable=frozen-string-literal", new[] { "-e", "1" }) == 1);
+                Assert((int)frozen("--enable=all", new[] { "--disable=frozen-string-literal", "-e", "1" }) == -1);
+                Assert((int)frozen("--disable=all", new[] { "--enable=frozen-string-literal", "-e", "1" }) == 1);
+            } finally {
+                Environment.SetEnvironmentVariable("RUBYOPT", rubyopt);
+            }
         }
     }
 }

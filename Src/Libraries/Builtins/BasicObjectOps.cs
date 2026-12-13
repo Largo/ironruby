@@ -101,6 +101,7 @@ namespace IronRuby.Builtins {
 
         [RubyMethod("__send__")]
         [RubyStackTraceHidden]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object SendMessage(RubyScope/*!*/ scope, object self) {
             return KernelOps.SendMessage(scope, self);
         }
@@ -109,6 +110,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("__send__")]
         [RubyStackTraceHidden]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, object>>/*!*/ storage,
             RubyScope/*!*/ scope, object self, [DefaultProtocol, NotNull]string/*!*/ methodName) {
             return KernelOps.SendMessage(storage, scope, self, methodName);
@@ -118,6 +120,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("__send__")]
         [RubyStackTraceHidden]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, Proc, object>>/*!*/ storage,
             RubyScope/*!*/ scope, BlockParam block, object self, [DefaultProtocol, NotNull]string/*!*/ methodName) {
             return KernelOps.SendMessage(storage, scope, block, self, methodName);
@@ -127,6 +130,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("__send__")]
         [RubyStackTraceHidden]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, object, object>>/*!*/ storage,
             RubyScope/*!*/ scope, object self, [DefaultProtocol, NotNull]string/*!*/ methodName,
             object arg1) {
@@ -137,6 +141,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("__send__")]
         [RubyStackTraceHidden]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, Proc, object, object>>/*!*/ storage,
             RubyScope/*!*/ scope, BlockParam block, object self, [DefaultProtocol, NotNull]string/*!*/ methodName,
             object arg1) {
@@ -147,6 +152,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("__send__")]
         [RubyStackTraceHidden]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, object, object, object>>/*!*/ storage,
             RubyScope/*!*/ scope, object self, [DefaultProtocol, NotNull]string/*!*/ methodName,
             object arg1, object arg2) {
@@ -157,6 +163,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("__send__")]
         [RubyStackTraceHidden]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, Proc, object, object, object>>/*!*/ storage,
             RubyScope/*!*/ scope, BlockParam block, object self, [DefaultProtocol, NotNull]string/*!*/ methodName,
             object arg1, object arg2) {
@@ -167,6 +174,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("__send__")]
         [RubyStackTraceHidden]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, object, object, object, object>>/*!*/ storage,
             RubyScope/*!*/ scope, object self, [DefaultProtocol, NotNull]string/*!*/ methodName,
             object arg1, object arg2, object arg3) {
@@ -177,6 +185,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("__send__")]
         [RubyStackTraceHidden]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, Proc, object, object, object, object>>/*!*/ storage,
             RubyScope/*!*/ scope, BlockParam block, object self, [DefaultProtocol, NotNull]string/*!*/ methodName,
             object arg1, object arg2, object arg3) {
@@ -187,6 +196,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("__send__")]
         [RubyStackTraceHidden]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, RubyArray, object>>/*!*/ storage,
             RubyScope/*!*/ scope, object self, [DefaultProtocol, NotNull]string/*!*/ methodName,
             params object[]/*!*/ args) {
@@ -197,6 +207,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("__send__")]
         [RubyStackTraceHidden]
         [ReceivesKeywords]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static object SendMessage(SendSiteStorage<Func<CallSite, RubyScope, object, Proc, RubyArray, object>>/*!*/ storage,
             RubyScope/*!*/ scope, BlockParam block, object self, [DefaultProtocol, NotNull]string/*!*/ methodName,
             params object[]/*!*/ args) {
@@ -229,8 +240,10 @@ namespace IronRuby.Builtins {
         [SameRubyMethod("ValueEquals")]
         public static bool IsEqual(object self, object other) {
             // Integer, Float, true/false etc. are CLR value types boxed per use: their identity is
-            // their value (CRuby's immediates). Everything else is identical only to itself.
-            if (self is ValueType) {
+            // their value (CRuby's immediates). Everything else is identical only to itself - a
+            // BigInteger too, which is a Bignum, an object in CRuby: (2**100).equal?(2**100) is false,
+            // as its object_id (each box has its own, RubyContext.GetInstanceData) says.
+            if (self is ValueType && !(self is System.Numerics.BigInteger)) {
                 return Object.Equals(self, other);
             }
             return ReferenceEquals(self, other);
@@ -277,6 +290,7 @@ namespace IronRuby.Builtins {
         /// good file name.
         /// </summary>
         [RubyMethod("instance_eval")]
+        [BlockNotKept(Switch = "IR_EXEC_BLOCK_REUSE")]
         public static object Evaluate(ConversionStorage<MutableString>/*!*/ toStr, ConversionStorage<int>/*!*/ toInt,
             RubyScope/*!*/ scope, BlockParam block, object self, [NotNull]params object[]/*!*/ args) {
 
@@ -286,7 +300,10 @@ namespace IronRuby.Builtins {
                         "wrong number of arguments (given {0}, expected 0)", args.Length));
                 }
                 // The receiver is passed to the block: `obj.instance_eval { |o| o }` is obj.
-                return RubyUtils.EvaluateInSingleton(self, block, new object[] { self });
+                // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+                object evaluated = RubyUtils.EvaluateInSingleton(self, block, new object[] { self });
+                GC.KeepAlive(block);
+                return evaluated;
             }
 
             if (args.Length < 1 || args.Length > 3) {
@@ -304,20 +321,95 @@ namespace IronRuby.Builtins {
             // the class, as a block given to #instance_eval does (RubyUtils.EvaluateInSingleton), and a
             // `def' in it raises "can't define singleton", as in MRI.
             RubyClass singleton = RubyUtils.GetOrCreateEvalSingletonClass(scope.RubyContext, self);
-            return RubyUtils.Evaluate(code, scope, self, singleton, immediate.IsSingletonClass ? null : immediate, file, line);
+            object result = RubyUtils.Evaluate(code, scope, self, singleton, immediate.IsSingletonClass ? null : immediate, file, line);
+            GC.KeepAlive(code);
+            return result;
         }
 
+        // instance_exec of no to three arguments, with neither an array of them nor a dispatch on their count; a lone nil
+        // is an argument here, not the params array (below).
+        [RubyMethod("instance_exec")]
+        [ReceivesKeywords]
+        [BlockNotKept(Switch = "IR_EXEC_BLOCK_REUSE")]
+        public static object InstanceExec(BlockParam block, object self) {
+            if (block == null) {
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLocalJumpError("no block given"));
+            }
+            if (!RubyUtils.TypedExecEntries) {
+                return InstanceExec(block, self, new object[0]);
+            }
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object result = RubyUtils.EvaluateInSingleton(self, block);
+            GC.KeepAlive(block);
+            return result;
+        }
+
+        [RubyMethod("instance_exec")]
+        [ReceivesKeywords]
+        [BlockNotKept(Switch = "IR_EXEC_BLOCK_REUSE")]
+        public static object InstanceExec(BlockParam block, object self, object arg1) {
+            if (block == null) {
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLocalJumpError("no block given"));
+            }
+            if (!RubyUtils.TypedExecEntries) {
+                return InstanceExec(block, self, new object[] { arg1 });
+            }
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object result = RubyUtils.EvaluateInSingleton(self, block, arg1);
+            GC.KeepAlive(block);
+            return result;
+        }
+
+        [RubyMethod("instance_exec")]
+        [ReceivesKeywords]
+        [BlockNotKept(Switch = "IR_EXEC_BLOCK_REUSE")]
+        public static object InstanceExec(BlockParam block, object self, object arg1, object arg2) {
+            if (block == null) {
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLocalJumpError("no block given"));
+            }
+            if (!RubyUtils.TypedExecEntries) {
+                return InstanceExec(block, self, new object[] { arg1, arg2 });
+            }
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object result = RubyUtils.EvaluateInSingleton(self, block, arg1, arg2);
+            GC.KeepAlive(block);
+            return result;
+        }
+
+        [RubyMethod("instance_exec")]
+        [ReceivesKeywords]
+        [BlockNotKept(Switch = "IR_EXEC_BLOCK_REUSE")]
+        public static object InstanceExec(BlockParam block, object self, object arg1, object arg2, object arg3) {
+            if (block == null) {
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLocalJumpError("no block given"));
+            }
+            if (!RubyUtils.TypedExecEntries) {
+                return InstanceExec(block, self, new object[] { arg1, arg2, arg3 });
+            }
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object result = RubyUtils.EvaluateInSingleton(self, block, arg1, arg2, arg3);
+            GC.KeepAlive(block);
+            return result;
+        }
+
+        // [BlockNotKept]: instance_eval and instance_exec only yield to the block, in the receiver's singleton class
+        // (BlockParam.MethodLookupModule, which the next call that takes the BlockParam over resets: ResetForNextCall); a
+        // `def', binding or Proc in the block captures its scope, and the literal is then not made again.
         // Not [NotNull] params: a lone nil argument binds as the params array itself, and
         // [NotNull] made instance_exec(nil) { } a TypeError - which is every ActiveRecord
         // association scope, `relation.instance_exec(owner, &scope)` with no owner.
         [RubyMethod("instance_exec")]
         [ReceivesKeywords]
+        [BlockNotKept(Switch = "IR_EXEC_BLOCK_REUSE")]
         public static object InstanceExec(BlockParam block, object self, params object[] args) {
             args = args ?? new object[] { null };
             if (block == null) {
                 throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateLocalJumpError("no block given"));
             }
-            return RubyUtils.EvaluateInSingleton(self, block, args);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object result = RubyUtils.EvaluateInSingleton(self, block, args);
+            GC.KeepAlive(block);
+            return result;
         }
 
         #endregion

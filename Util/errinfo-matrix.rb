@@ -12,7 +12,10 @@
 # rescue, a begin that raises nothing inside a rescue clause, a rescue in a callee, an exception going through a rescue
 # that does not match, return/break/next/throw through ensure, an exception raised in ensure and its cause, retry,
 # else/ensure order, binding and local_variables in a rescue clause, caller from it, TracePoint :raise/:rescue,
-# Timeout and Thread#raise arriving mid-body, and recursion a million deep through an ensure.
+# Timeout and Thread#raise arriving mid-body, and recursion a million deep through an ensure. A begin/rescue whose value
+# the method or block returns (its last expression: Body.TailReturnCompletes, IR_RESCUE_TAIL_RETURN): raising nothing,
+# raising and rescued, an explicit return in it, retry, `rescue => e', nested, a block's, throw/catch and break through
+# it, with $! set outside and not.
 
 N = 3000
 
@@ -146,6 +149,42 @@ t("TracePoint :raise and :rescue") do |i|
   tp.enable { begin; raise "tp"; rescue; end; quiet_rescue(i % 2); quiet_ensure(i % 2) }
   tp_events.dup
 end
+
+# A begin/rescue whose value the method or block returns (IR_RESCUE_TAIL_RETURN)
+def tail_rescue(x) begin; x + 1; rescue StandardError; 0; end end
+def tail_def(x)
+  x.is_a?(Integer) ? x + 1 : raise(TypeError, "td")
+rescue TypeError
+  [:td, errinfo]
+end
+def tail_e(x) begin; x == 1 ? raise("te") : x; rescue => e; [e.message, errinfo]; end end
+def tail_explicit(x) begin; return [:ret, errinfo] if x.odd?; x; rescue; 0; end end
+def tail_retry(x)
+  tries = 0
+  begin
+    tries += 1
+    raise "again" if tries < 2 && x.odd?
+    [tries, errinfo]
+  rescue
+    retry
+  end
+end
+def tail_nested(x) begin; begin; x.odd? ? raise("in") : x; rescue; [:inner, errinfo]; end; rescue; 0; end end
+def tail_throw(x) begin; throw :tt, [:thrown, errinfo] if x.odd?; x; rescue; 0; end end
+def tail_after(x) = (tail_rescue(x); errinfo)
+t("tail rescue, nothing raised; $! after") { |i| [tail_rescue(i % 2), errinfo] }
+t("tail rescue inside a rescue clause: $! kept") { |i| begin; raise "outer#{i % 2}"; rescue; [tail_rescue(i % 2), errinfo, tail_after(i % 2)]; end }
+t("tail of a def with rescue, raised for some") { |i| [tail_def(i % 3 == 0 ? "s" : 1), errinfo] }
+t("tail rescue => e, raised for some") { |i| [tail_e(i % 2), errinfo] }
+t("tail rescue with an explicit return") { |i| [tail_explicit(i % 2), errinfo] }
+t("tail rescue with an explicit return, $! set") { |i| begin; raise "o"; rescue; [tail_explicit(i % 2), errinfo]; end }
+t("tail rescue with retry") { |i| [tail_retry(i % 2), errinfo] }
+t("nested tail rescues") { |i| [tail_nested(i % 2), errinfo] }
+t("throw through a tail rescue") { |i| [catch(:tt) { tail_throw(i % 2) }, errinfo] }
+t("block whose tail is a begin/rescue") { |i| [[i % 2].map { |v| begin; v.odd? ? raise("blk") : v; rescue; [:blk, errinfo]; end }, errinfo] }
+t("break through a tail rescue in a block") { |i| [[1, 2].each { |v| begin; break [:br, errinfo] if v == 2; v; rescue; 0; end }, errinfo] }
+t("lambda whose tail is a begin/rescue") { |i| [-> { begin; i.odd? ? raise("lam") : 0; rescue; [:lam, errinfo]; end }.(), errinfo] }
+t("tail rescue in a thread") { |i| next nil unless i % 1000 == 0; Thread.new { begin; raise "th"; rescue; [tail_rescue(i % 2), errinfo]; end }.value }
 
 require 'timeout'
 t("Timeout in a body with a rescue that does not match") do |i|

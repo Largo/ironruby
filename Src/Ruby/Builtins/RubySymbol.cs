@@ -34,6 +34,19 @@ namespace IronRuby.Builtins {
         // Symbol#name answers the same frozen String every time it is called, so it is made once.
         private MutableString _frozenName;
 
+        // The CLR string the symbol converts to where a library method takes a name (a [DefaultProtocol]
+        // string parameter: define_method, attr_accessor, instance_variable_get...). Made once, and filed
+        // under the runtime's interned CLR names (RubyContext.FileSymbolClrName), so that a hook the
+        // runtime leaves out - method_added - finds the name's symbol without building a MutableString.
+        // IR_HOOK_NAME_FROM_SYMBOL=0: each conversion makes the string anew and files nothing.
+        internal static readonly bool _NameFromSymbol = Environment.GetEnvironmentVariable("IR_HOOK_NAME_FROM_SYMBOL") != "0";
+
+        [NonSerialized]
+        private string _clrName;
+
+        [NonSerialized]
+        private readonly RubyContext _context;
+
         // Symbol#to_proc answers the same Proc each time, as MRI's does.
         private Proc _methodInvoker;
 
@@ -47,7 +60,11 @@ namespace IronRuby.Builtins {
             get { return _frozenName ?? (_frozenName = MutableString.Create(_string).FreezeInterned()); }
         }
 
-        internal RubySymbol(MutableString/*!*/ str, int id, int runtimeId) {
+        internal RubySymbol(MutableString/*!*/ str, int id, int runtimeId)
+            : this(str, id, runtimeId, null) {
+        }
+
+        internal RubySymbol(MutableString/*!*/ str, int id, int runtimeId, RubyContext context) {
             Assert.NotNull(str);
             Debug.Assert(str.IsFrozen);
             Debug.Assert(str.GetType() == typeof(MutableString));
@@ -55,6 +72,7 @@ namespace IronRuby.Builtins {
             _string = str;
             _id = id;
             _runtimeId = runtimeId;
+            _context = context;
             _hashCode = str.GetHashCode();
         }
 
@@ -130,6 +148,22 @@ namespace IronRuby.Builtins {
 
         public override string/*!*/ ToString() {
             return _string.ToString();
+        }
+
+        /// <summary>
+        /// The name as a CLR string, for a library method that takes one. Made once per symbol (a symbol never
+        /// changes); the first time, the runtime files it as the CLR name of this symbol.
+        /// </summary>
+        internal string/*!*/ ToClrName() {
+            string name = _clrName;
+            if (name == null) {
+                name = _string.ToString();
+                if (_context != null) {
+                    _context.FileSymbolClrName(name, this);
+                }
+                _clrName = name;
+            }
+            return name;
         }
 
         public bool IsEmpty {

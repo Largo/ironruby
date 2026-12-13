@@ -65,11 +65,11 @@ namespace IronRuby.Builtins {
                 return _instanceData;
             }
 
-            public /*$New*/bool IsFrozen {
+            public /*$New{*/new /*}*/bool IsFrozen {
                 get { return _instanceData != null && _instanceData.IsFrozen; }
             }
 
-            public /*$New*/void Freeze() {
+            public /*$New{*/new /*}*/void Freeze() {
                 GetInstanceData().Freeze();
             }
 

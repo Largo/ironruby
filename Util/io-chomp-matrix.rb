@@ -11,6 +11,13 @@ def t(label)
 rescue Exception => e
   puts "#{label}: RAISED #{e.class}: #{e.message}"
 end
+# A separator with a limit and then a limit alone, through the same library method's storage: the strict to_str
+# conversion of the first answered the lenient one of the second (ConversionStorage.GetSite), a TypeError for the Integer.
+File.write("#{RK}/lim.txt", "#" * 10 + "\n" + "#" * 10)
+t("readline sep+limit then limit") { File.open("#{RK}/lim.txt") { |g| [g.readline("\n", 3), g.readline(4)] } }
+t("gets sep+limit then limit") { File.open("#{RK}/lim.txt") { |g| [g.gets("\n", 3), g.gets(4)] } }
+t("readline limit then sep+limit") { File.open("#{RK}/lim.txt") { |g| [g.readline(4), g.readline("\n", 3)] } }
+t("each_line sep+limit then limit") { File.open("#{RK}/lim.txt") { |g| [g.each_line("\n", 3).first, g.each_line(4).first] } }
 File.write("#{RK}/l.txt", "a\nb\n")
 t("readlines chomp") { File.readlines("#{RK}/l.txt", chomp: true) }
 t("readlines plain") { File.readlines("#{RK}/l.txt") }

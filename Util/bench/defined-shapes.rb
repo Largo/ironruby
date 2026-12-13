@@ -27,3 +27,14 @@ N = (ENV["N"] || 1_000_000).to_i
 t("cond", N)      { |n| i = 0; r = 0; while i < n; r += o.cond; i += 1; end; r }
 t("unset", N)     { |n| i = 0; r = 0; while i < n; r += o.unset; i += 1; end; r }
 t("memo", N)      { |n| i = 0; r = 0; while i < n; r += o.memo; i += 1; end; r }
+# `defined?(C)' (JitCompiler.EmitDefinedConstantTest), as a test and as a value, IR_JIT_DEFINED_CONST=0 the off arm
+DS_PRESENT = 1
+class DSC
+  def present = defined?(DS_PRESENT) ? 1 : 0
+  def absent = defined?(DS_ABSENT) ? 1 : 0
+  def qualified = defined?(Float::INFINITY) ? 1 : 0
+end
+dc = DSC.new
+t("const", N)     { |n| i = 0; r = 0; while i < n; r += dc.present; i += 1; end; r }
+t("const_absent", N) { |n| i = 0; r = 0; while i < n; r += dc.absent; i += 1; end; r }
+t("const_qual", N) { |n| i = 0; r = 0; while i < n; r += dc.qualified; i += 1; end; r }

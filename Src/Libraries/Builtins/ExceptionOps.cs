@@ -260,7 +260,15 @@ namespace IronRuby.Builtins {
                 result.Append(Protocols.ConvertToString(tosConversion, inspectSite.Target(inspectSite, messageString)));
             } else {
                 result.Append(": ");
-                result.Append(KernelOps.Inspect(inspectStorage, tosConversion, message));
+                // the message's #to_s (a String's is itself); an object of a class defined in Ruby (or a plain Object) as Kernel#inspect
+                // shows it, as the message did when Kernel#inspect took #to_s for every library class
+                RubyClass messageClass = context.GetClassOf(message);
+                if (messageClass.IsRubyClass || messageClass.IsObjectClass || messageClass == context.BasicObjectClass) {
+                    result.Append(RubyUtils.InspectObject(inspectStorage, tosConversion, message));
+                } else {
+                    var tosSite = tosConversion.GetSite(IronRuby.Runtime.Conversions.ConvertToSAction.Make(context));
+                    result.Append(tosSite.Target(tosSite, message));
+                }
             }
             result.Append('>');
             return RubyUtils.BinaryIfAscii(result);

@@ -449,7 +449,8 @@ namespace IronRuby.Runtime.Calls {
                 keywords = (list.Count > 0) ? list[list.Count - 1] as Hash : null;
                 // a hash a ruby2_keywords method carries is turned back into keywords when splatted:
                 // (at a splat written in Ruby without a `**' only: RubyCallFlags.HasRuby2KeywordsSplat)
-                if (keywords == null || !keywords.IsKeywordArguments && !(keywords.IsRuby2KeywordsHash && args.Signature.HasRuby2KeywordsSplat)) {
+                if (keywords == null || !keywords.IsKeywordArguments && !(keywords.IsRuby2KeywordsHash && args.Signature.HasRuby2KeywordsSplat &&
+                    !(list is RubyArray array && array.IsLastItemPositional))) {
                     return null;
                 }
             } else {
@@ -1509,7 +1510,10 @@ namespace IronRuby.Runtime.Calls {
 
             // protocol conversions:
             if (info != null && HasDefaultProtocol(info)) {
-                var action = RubyConversionAction.TryGetDefaultConversionAction(Context, toType);
+                // the binder raises its error in the frame of the method called, as MRI's C method does - unless the method
+                // leaves no frame (Kernel#send, which MRI calls in the caller's)
+                var action = RubyConversionAction.TryGetDefaultConversionAction(Context, toType,
+                    info.Member.IsDefined(typeof(RubyStackTraceHiddenAttribute), false) ? null : _metaBuilder.GetCalleeFrameLabel());
                 if (action != null) {
                     // TODO: inline implicit conversions:
                     return AstUtils.LightDynamic(action, toType, expr);

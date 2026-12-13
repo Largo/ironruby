@@ -329,9 +329,16 @@ namespace IronRuby.Runtime.Jit {
                     && (_calls == null || _calls.Resolves(cls));
             }
 
+            // A second class the site found to resolve the name to an expected method, under the same version: a site that sees
+            // two classes in turn (`opts[:wrap] != false' meeting true and false, `x == nil' meeting nil and an object) would
+            // otherwise look the method up again at every change of class.
+            private volatile Binding _bound2;
+
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             internal bool IsBoundTo(RubyClass/*!*/ cls) {
                 var b = _bound;
+                if (b != null && b.Class == cls && b.Version == RubyModule.GlobalMethodVersion) { return true; }
+                b = _bound2;
                 return b != null && b.Class == cls && b.Version == RubyModule.GlobalMethodVersion;
             }
 
@@ -340,7 +347,14 @@ namespace IronRuby.Runtime.Jit {
                 if (!Resolves(cls)) {
                     return false;
                 }
-                _bound = new Binding(cls, version);
+                var binding = new Binding(cls, version);
+                var first = _bound;
+                // the first slot keeps a class bound under this version; the second takes the other one
+                if (first != null && first.Class != cls && first.Version == version) {
+                    _bound2 = binding;
+                } else {
+                    _bound = binding;
+                }
                 return true;
             }
 
@@ -407,6 +421,15 @@ namespace IronRuby.Runtime.Jit {
             return value == null;
         }
 
+        /// <summary>
+        /// `v.class': Kernel#class - v's class, its singleton class left out (rb_obj_class, RubyContext.GetClassOf) - once the site
+        /// found v's class to answer `class' with Kernel's; a deopt otherwise (a `class' of one's own, a BasicObject).
+        /// </summary>
+        public static object ClassOfValue(RubyContext/*!*/ context, object value, IdentityCallSite/*!*/ site) {
+            RequireIdentityMethod(context, value, site);
+            return context.GetClassOf(value);
+        }
+
         /// <summary>IsNil, answering false where it deopts (JitCompiler.BranchingGuards).</summary>
         public static bool IsNilBranch(RubyContext/*!*/ context, object value, IdentityCallSite/*!*/ site, out bool result) {
             result = value == null;
@@ -446,6 +469,16 @@ namespace IronRuby.Runtime.Jit {
         /// or converts a CLR type group. The ancestors are walked on every test, as Kernel's method walks them: an include,
         /// prepend or extend made after the site bound the class is seen whether or not it moved a method version.
         /// </summary>
+        /// <summary>
+        /// `block_given?' in a body that takes its block (JitCompiler.EmitBlockGivenCall): whether it has one, once the site
+        /// found self's class to resolve the name to Kernel's method; any other class deopts, and the generic call calls
+        /// the method that replaced it.
+        /// </summary>
+        public static bool BlockGiven(RubyContext/*!*/ context, object self, Proc block, KernelMethodSite/*!*/ site) {
+            if (!site.Resolves(ClassOf(context, self))) { throw Deopt(); }
+            return block != null;
+        }
+
         public static bool IsKindOf(RubyContext/*!*/ context, object value, object m, KernelMethodSite/*!*/ site, bool instanceOf) {
             var module = m as RubyModule;
             if (module == null) { throw Deopt(); }
@@ -526,9 +559,13 @@ namespace IronRuby.Runtime.Jit {
                 internal Entry(RubyClass/*!*/ cls, int version) { Class = cls; Version = version; }
             }
 
-            internal KernelMethodSite(string/*!*/ name, Calls.RubyMemberInfo[]/*!*/ expected) {
+            // a site of a call on self, which reaches a private method too (block_given?)
+            private readonly bool _anyVisibility;
+
+            internal KernelMethodSite(string/*!*/ name, Calls.RubyMemberInfo[]/*!*/ expected, bool anyVisibility = false) {
                 Name = name;
                 _expected = expected;
+                _anyVisibility = anyVisibility;
             }
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -543,7 +580,8 @@ namespace IronRuby.Runtime.Jit {
 
             private bool Bind(RubyClass/*!*/ cls, int version) {
                 var resolved = cls.ResolveMethod(Name, Calls.VisibilityContext.AllVisible);
-                if (!resolved.Found || cls.GetMethodLookup(Name).Visibility != RubyMethodVisibility.Public || Array.IndexOf(_expected, resolved.Info) < 0) {
+                if (!resolved.Found || !_anyVisibility && cls.GetMethodLookup(Name).Visibility != RubyMethodVisibility.Public ||
+                    Array.IndexOf(_expected, resolved.Info) < 0) {
                     return false;
                 }
                 System.Threading.Volatile.Write(ref _entries[(_next++ & 0x7fffffff) % Size], new Entry(cls, version));
@@ -626,6 +664,32 @@ namespace IronRuby.Runtime.Jit {
             if (floats && value is double) {
                 double v = (double)value;
                 return begin <= v && (exclusive ? v < end : v <= end);
+            }
+            if (((noCoerce >> CaseKind(value)) & 1) != 0) {
+                return false;
+            }
+            throw Deopt();
+        }
+
+        /// <summary>
+        /// `(b..) === v' (<paramref name="endless"/>) or `(..e) === v' / `(...e) === v' with an Integer
+        /// bound, v an object: as CaseIntRange, with the one comparison such a range makes. A beginless
+        /// range asks the subject's own &lt;=&gt;, so <paramref name="noCoerce"/> is 0 for it and a subject
+        /// that is not a number deopts.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        public static bool CaseOpenIntRange(object value, int bound, bool endless, bool exclusive, bool floats, int noCoerce) {
+            if (value is int) {
+                int v = (int)value;
+                return endless ? bound <= v : exclusive ? v < bound : v <= bound;
+            }
+            if (value is long) {
+                long v = (long)value;
+                return endless ? bound <= v : exclusive ? v < bound : v <= bound;
+            }
+            if (floats && value is double) {
+                double v = (double)value;
+                return endless ? bound <= v : exclusive ? v < bound : v <= bound;
             }
             if (((noCoerce >> CaseKind(value)) & 1) != 0) {
                 return false;

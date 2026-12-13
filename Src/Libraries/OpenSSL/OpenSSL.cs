@@ -180,9 +180,13 @@ namespace IronRuby.StandardLibrary.OpenSsl {
             }
 
             [RubyConstructor]
+            [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
             public static Digest/*!*/ CreateDigest(RubyContext/*!*/ context, RubyClass/*!*/ self, object algorithm,
                 [DefaultProtocol, Optional]MutableString data) {
-                return Initialize(context, new Digest(), algorithm, data);
+                // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+                Digest kept = Initialize(context, new Digest(), algorithm, data);
+                GC.KeepAlive(context);
+                return kept;
             }
 
             // Reinitialization. Not called when a factory/non-default ctor is called.
@@ -505,6 +509,7 @@ namespace IronRuby.StandardLibrary.OpenSsl {
             [RubyClass("CertificateError", Extends = typeof(CryptographicException), Inherits = typeof(ExternalException))]
             public class CryptographicExceptionOps {
                 [RubyConstructor]
+                [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
                 public static CryptographicException/*!*/ Create(RubyClass/*!*/ self, [DefaultProtocol, DefaultParameterValue(null)]MutableString message) {
                     CryptographicException result = new CryptographicException(RubyExceptions.MakeMessage(ref message, "Not enought data."));
                     RubyExceptionData.InitializeException(result, message);
@@ -613,6 +618,7 @@ namespace IronRuby.StandardLibrary.OpenSsl {
             private string _broken;
 
             [RubyConstructor]
+            [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
             public static Transport/*!*/ Create(RubyClass/*!*/ self, [NotNull]object/*!*/ io) {
                 var socket = io as RubyBasicSocket;
                 if (socket == null) {

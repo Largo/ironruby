@@ -212,10 +212,17 @@ namespace IronRuby.Compiler.Ast {
             }
 
             public MSA.Expression/*!*/ CreateExpressionN(AstGenerator/*!*/ gen, IEnumerable<MSA.Expression>/*!*/ args) {
+                if (MethodDefinition.LightSymbolEnabled) {
+                    // the String, then the runtime's Symbol of it: no scope, so a light frame takes it (MethodDefinition.IsScopeFree)
+                    return Methods.CreateSymbolOf.OpCall(StringFactory.Instance.CreateExpressionN(gen, args), Ast.Constant(gen.Context));
+                }
                 return Methods.CreateSymbol("N").OpCall(Ast.NewArrayInit(typeof(MutableString), args), gen.CurrentScopeVariable);
             }
 
             public MSA.Expression/*!*/ CreateExpressionM(AstGenerator/*!*/ gen, MSAst.ExpressionCollectionBuilder/*!*/ args) {
+                if (MethodDefinition.LightSymbolEnabled) {
+                    return Methods.CreateSymbolOf.OpCall(StringFactory.Instance.CreateExpressionM(gen, args), Ast.Constant(gen.Context));
+                }
                 string suffix = new String('M', args.Count);
                 args.Add(gen.Encoding.Expression);
                 args.Add(gen.CurrentScopeVariable);

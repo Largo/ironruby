@@ -492,7 +492,11 @@ namespace IronRuby.Runtime.Calls {
                     // it would invoke the C$1::Add override again leading to a stack overflow. So we need to use a base call instead.
                     metaBuilder.Result = Ast.Field(null, Fields.ForwardToBase);
                 } else {
-                    metaBuilder.Result = KeepOutOfSlowTailCall(bindingTarget.MakeExpression(), bindingTarget.Overload);
+                    Expression call = bindingTarget.MakeExpression();
+                    if ((args.Signature.HasImplicitSelf || args.Signature.IsInteropCall) && IsOperatorFrameMethod(bindingTarget.Overload)) {
+                        call = SentOperatorCallRewriter.Instance.Visit(call);
+                    }
+                    metaBuilder.Result = KeepOutOfSlowTailCall(call, bindingTarget.Overload);
 
                     // A keyword Hash is a positional argument to a method that does not receive keywords, which may keep it:
                     // it stops saying it is keyword arguments, as it does for a Ruby method (RubyMethodInfo.BuildCallNoFlow).
@@ -508,10 +512,40 @@ namespace IronRuby.Runtime.Calls {
                         }
                     }
                 }
-            } else if (bindingTarget.Result == BindingResult.IncorrectArgumentCount) {
-                metaBuilder.SetArityError(resolver.MakeInvalidParametersError(bindingTarget).Expression);
             } else {
-                metaBuilder.SetError(resolver.MakeInvalidParametersError(bindingTarget).Expression);
+                // A wrong number of arguments, and an argument none of the overloads takes (`7.to_s(Object.new)'), are
+                // raised in the method's frame, as MRI's C method raises them (MetaObjectBuilder.AddCalleeFrame).
+                metaBuilder.SetArityError(resolver.MakeInvalidParametersError(bindingTarget).Expression);
+            }
+        }
+
+        private static bool IsOperatorFrameMethod(OverloadInfo/*!*/ overload) {
+            var method = overload.ReflectionInfo;
+            return method != null && method.IsDefined(typeof(RubyStackTraceOperatorAttribute), false);
+        }
+
+        /// <summary>
+        /// A method that has a frame only when it is not called as an operator (RubyStackTraceOperatorAttribute: String#&lt;&lt;,
+        /// Array#[]=...) called with implicit self - which only Kernel#send and its kin do, Ruby code writing the receiver of an
+        /// operator - or by Kernel#public_send's interop site is called through a delegate rather than directly: a compiled rule inlined a small one (MutableStringOps.Append),
+        /// and its frame went, so `s.send(:&lt;&lt;, x)' had none once the site's rule was compiled. A call written as an operator
+        /// keeps the direct call, which has no frame to keep.
+        /// </summary>
+        internal sealed class SentOperatorCallRewriter : ExpressionVisitor {
+            internal static readonly SentOperatorCallRewriter Instance = new SentOperatorCallRewriter();
+
+            protected override Expression VisitMethodCall(MethodCallExpression node) {
+                var method = node.Method;
+                if (node.Object != null || !method.IsDefined(typeof(RubyStackTraceOperatorAttribute), false)) {
+                    return base.VisitMethodCall(node);
+                }
+                var types = new List<Type>();
+                foreach (var parameter in method.GetParameters()) {
+                    types.Add(parameter.ParameterType);
+                }
+                types.Add(method.ReturnType);
+                Delegate target = method.CreateDelegate(Expression.GetDelegateType(types.ToArray()));
+                return Expression.Invoke(Expression.Constant(target), Visit(node.Arguments));
             }
         }
 

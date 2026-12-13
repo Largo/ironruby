@@ -53,17 +53,22 @@ namespace IronRuby.Compiler.Ast {
                 postYield = Methods.MethodYield.OpCall(gen.CurrentScopeVariable, bfcVariable, resultVariable);
             }
 
+            // a block runs once per call of it: the BlockParam of its yield is the proc's, handed on from one run to the next
+            MSA.Expression takeBfc = inBlock ?
+                Ast.Assign(bfcVariable, Methods.TakeBfcForBlockYield.OpCall(gen.MakeMethodBlockParameterRead())) :
+                Ast.Assign(bfcVariable, Methods.ReuseBfcForYield.OpCall(bfcVariable, gen.MakeMethodBlockParameterRead()));
+
             return new AstBlock {
                 gen.DebugMarker("#RB: yield begin"),
 
-                // a block runs once per call of it: the BlockParam of its yield is the proc's, handed on from one run to the next
-                inBlock ?
-                    Ast.Assign(bfcVariable, Methods.TakeBfcForBlockYield.OpCall(gen.MakeMethodBlockParameterRead())) :
-                    Ast.Assign(bfcVariable, Methods.ReuseBfcForYield.OpCall(bfcVariable, gen.MakeMethodBlockParameterRead())),
-
+                // The BlockParam, which raises LocalJumpError without a block, is made after the arguments, as CRuby evaluates
+                // them before it finds there is no block (vm_invoke_block): `yield(a + 1)' with a nil raises NoMethodError and
+                // `yield(puts "x")' prints. The Yield helper takes the yielded values first and then the block's self, so the
+                // BlockParam is made as part of that, just before the self is read - which needs the block.
                 Ast.Assign(
                     resultVariable, 
-                    (Arguments ?? Arguments.Empty).TransformToYield(gen, bfcVariable, gen.MakeMethodBlockParameterSelfRead())
+                    (Arguments ?? Arguments.Empty).TransformToYield(gen, bfcVariable,
+                        Ast.Block(takeBfc, gen.MakeMethodBlockParameterSelfRead()))
                 ),
 
                 AstUtils.IfThen(postYield, gen.Return(resultVariable)),

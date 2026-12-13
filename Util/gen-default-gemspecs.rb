@@ -100,7 +100,7 @@ GEMS = {
                    check: "IO::ConsoleMode::VERSION", pinned: true],
   "io-nonblock" => ["0.3.2", "IO#nonblock", ["io/nonblock"], require: "io/nonblock", pinned: true],
   "io-wait" => ["0.4.0", "IO#wait and friends", ["io/wait"], require: "io/wait", pinned: true],
-  "json" => ["2.18.0", "JSON parsing and generation",
+  "json" => ["2.18.3", "JSON parsing and generation",
              ["json", "json/"], check: "JSON::VERSION", pinned: true],
   "openssl" => ["3.2.0", "OpenSSL bindings, on .NET's cryptography stack",
                 ["openssl", "openssl/"], check: "OpenSSL::VERSION", pinned: true],

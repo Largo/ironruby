@@ -70,6 +70,39 @@ namespace IronRuby.Runtime {
             return context.InputProvider.CurrentFileName;
         }
 
+        /// <summary>
+        /// $-i is ARGF.inplace_mode (MRI's opt_i_get and opt_i_set, a hooked variable): reading it asks ARGF for the extension and
+        /// setting it sets ARGF's, nil turning in-place editing off. Before argf.rb has made ARGF (and in a runtime without it), the
+        /// runtime holds the value: -i's extension, which argf.rb hands to ARGF.
+        /// </summary>
+        private static object GetInplaceMode(RubyContext/*!*/ context) {
+            object argf;
+            if (context.ObjectClass.TryGetConstant(null, "ARGF", out argf)) {
+                var site = context.ArgfInplaceModeSite;
+                return site.Target(site, argf);
+            }
+            // a copy, as ARGF#inplace_mode answers: the extension changes only by another assignment
+            var value = context.InplaceModeValue as MutableString;
+            return (value != null) ? MutableString.Create(value) : null;
+        }
+
+        private static void SetInplaceMode(RubyContext/*!*/ context, object value) {
+            object argf;
+            if (context.ObjectClass.TryGetConstant(null, "ARGF", out argf)) {
+                var site = context.ArgfSetInplaceModeSite;
+                site.Target(site, argf, value);
+                return;
+            }
+            // (without argf.rb nothing converts: a String, or nil or false, which turn it off)
+            if (value is bool && !(bool)value) {
+                value = null;
+            }
+            if (value != null && !(value is MutableString)) {
+                throw RubyExceptions.CreateImplicitConversionError(context.GetClassDisplayName(value), "String");
+            }
+            context.InplaceModeValue = (value == null) ? null : MutableString.Create((MutableString)value);
+        }
+
         public override object GetValue(RubyContext/*!*/ context, RubyScope scope) {
             switch (_id) {
                 
@@ -104,6 +137,9 @@ namespace IronRuby.Runtime {
 
                 case GlobalVariableId.InputFileName:
                     return GetCurrentFileName(context);
+
+                case GlobalVariableId.InplaceMode:
+                    return GetInplaceMode(context);
 
                 case GlobalVariableId.LastInputLine:
                     return (scope != null) ? scope.GetInnerMostClosureScope().LastInputLine : null;
@@ -218,6 +254,10 @@ namespace IronRuby.Runtime {
                 case GlobalVariableId.CommandLineArguments:
                 case GlobalVariableId.InputFileName:
                     throw ReadOnlyError(name);
+
+                case GlobalVariableId.InplaceMode:
+                    SetInplaceMode(context, value);
+                    return;
 
                 // output:
                 case GlobalVariableId.OutputStream:

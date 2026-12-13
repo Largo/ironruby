@@ -72,9 +72,9 @@ module Puma
     # no body share this one object since it has no state.
     EmptyBody = NullIO.new
 
-    attr_reader :env, :to_io, :body, :io, :timeout_at, :ready, :hijacked,
-                :tempfile, :io_buffer, :http_content_length_limit_exceeded,
-                :requests_served, :error_status_code
+    attr_reader(*%i[env to_io body io timeout_at ready hijacked
+                tempfile io_buffer http_content_length_limit_exceeded
+                requests_served error_status_code])
 
     attr_writer :peerip, :http_content_length_limit, :supported_http_methods
 

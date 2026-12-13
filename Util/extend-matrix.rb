@@ -13,6 +13,8 @@
 #
 # All three outputs must be identical.
 
+require 'tmpdir'
+
 def row(name)
   r = begin
     yield
@@ -194,4 +196,56 @@ row("collected") {
   GC.start; GC.start
   live = 0; ObjectSpace.each_object(Class) { |k| live += 1 if k.singleton_class? && k.include?(m) }
   live < 1_000
+}
+
+# 14-19. constants through modules mixed in: a module of methods only leaves every constant cache as it was (the constant
+# version does not move); one with constants, one that gains a constant later, an autoload in one, must be seen.
+$cx_dir = Dir.mktmpdir("extend-matrix")
+MX0 = :top
+def cx_read(o) = o.singleton_class.const_get(:MX0)
+def cx_lexical(o) = (class << o; MX0; end)
+module CXQ; end
+def cx_qualified = (CXQ::MX0 rescue $!.class)
+row("consts: a module of methods, then one with the constant") {
+  plain = Module.new { def foo = 1 }
+  withc = Module.new { const_set(:MX0, :mixed) }
+  objs = Array.new(5) { Object.new }
+  a = objs.map { |o| o.extend(plain); [cx_read(o), cx_lexical(o)] }
+  b = objs.map { |o| o.extend(withc); [cx_read(o), cx_lexical(o)] }
+  [a.uniq, b.uniq]
+}
+row("consts: a mixed-in module gains the constant later") {
+  later = Module.new { def foo = 1 }
+  o = Object.new.extend(later)
+  before = [cx_read(o), cx_lexical(o)]
+  later.const_set(:MX0, :late)
+  [before, [cx_read(o), cx_lexical(o)]]
+}
+row("consts: include into a module then qualified lookups") {
+  r = [cx_qualified]
+  CXQ.include(Module.new { def foo = 1 })
+  r << cx_qualified
+  CXQ.include(Module.new { const_set(:MX0, :inc) })
+  r << cx_qualified
+}
+row("consts: an autoload in a mixed-in module") {
+  File.write("#{$cx_dir}/mx_auto.rb", "MXAUTO = :autoloaded\n")
+  auto = Module.new
+  auto.autoload(:MXAUTO, "#{$cx_dir}/mx_auto.rb")
+  o = Object.new.extend(auto)
+  [(class << o; defined?(MXAUTO) ? :defined : :undefined; end), o.singleton_class.const_get(:MXAUTO)] rescue $!.class
+}
+row("consts: a hot site beside extends of a module of methods") {
+  plain = Module.new { def foo = 1 }
+  s = 0
+  20_000.times { |i| Object.new.extend(plain); s += MX0 == :top ? 1 : 0; Object.const_set(:MX1, i) if i == 10_000 }
+  [s, MX1]
+}
+row("consts: a hot site sees a constant a later include brings nearer") {
+  k = Class.new { def self.read = (const_get(:MX0) rescue $!.class) }
+  r = []
+  3_000.times { |i| k.include(Module.new { def foo = 1 }) if i % 100 == 0; r << k.read if i % 500 == 0 }
+  k.include(Module.new { const_set(:MX0, :nearer) })
+  r << k.read
+  r.uniq
 }

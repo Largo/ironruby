@@ -1233,6 +1233,65 @@ IO::Buffer::AccessError: Buffer is not writable!
         }
 
         /// <summary>
+        /// IO.read, .readlines, .foreach, .write, .binwrite and .binread take the file's name through MRI's FilePathValue (#to_path,
+        /// #to_str): an Integer is a TypeError, not a descriptor (File.write(1, 'x') wrote to standard output); a negative offset is
+        /// reported before the name, a negative length after it.
+        /// </summary>
+        public void IO_ClassReadPathValue1() {
+            TestOutput(@"
+require 'ruby4'
+def t
+  p yield
+rescue => e
+  puts ""#{e.class}: #{e.message}""
+end
+path = File.join(ENV[""TMPDIR""] || ""/tmp"", ""ir_iopath_#{$$}"")
+File.write(path, ""a\nb\n"")
+o = Object.new
+o.define_singleton_method(:to_path) { path }
+begin
+  t { File.read(1) }
+  t { IO.read(1) }
+  t { File.read(1.5) }
+  t { IO.readlines(1) }
+  t { File.readlines(1) }
+  t { IO.foreach(1) { } }
+  t { IO.foreach(1).class }
+  t { File.binread(1) }
+  t { File.write(1, ""x"") }
+  t { IO.binwrite(1, ""x"") }
+  t { IO.read(1, -1) }
+  t { IO.read(o) }
+  t { IO.readlines(o) }
+  t { IO.foreach(o).to_a }
+  t { IO.binread(o, 1) }
+  t { File.write(o, ""c"") }
+  t { File.read(path) }
+ensure
+  File.delete(path)
+end
+", @"
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of Float into String
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of Integer into String
+Enumerator
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of Integer into String
+""a\nb\n""
+[""a\n"", ""b\n""]
+[""a\n"", ""b\n""]
+""a""
+1
+""c""
+");
+        }
+
+        /// <summary>
         /// IO#read_nonblock with nothing to read leaves its buffer as it was, raising or not: MRI's io_getpartial sets the buffer's
         /// length only once read(2) has answered. Data replaces it, and the end of the stream and a length of 0 empty it; a frozen
         /// buffer is refused first. Expected output is CRuby 4.0's.
@@ -1443,6 +1502,32 @@ realdirpath: ./real/new
         }
 
         /// <summary>
+        /// Linux: a link whose target is not there while the link itself can be stat'ed resolves to the link, as in MRI's
+        /// realpath_rec (its fallback): /proc/PID/fd/N of a pipe reads "pipe:[1234]", and File.realpath of /dev/fd/N gives
+        /// /proc/PID/fd/N rather than ENOENT. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void File_RealpathPipeDescriptor1() {
+            if (!OperatingSystem.IsLinux()) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+IO.pipe do |r, _w|
+  path = ""/dev/fd/#{r.fileno}""
+  p File.pipe?(path)
+  puts File.realpath(path).sub(""/#{$$}/"", ""/PID/"").sub(/\d+\z/, ""N"")
+  puts File.realdirpath(path).sub(""/#{$$}/"", ""/PID/"").sub(/\d+\z/, ""N"")
+  puts File.realpath(""/proc/self/fd/#{r.fileno}"").sub(""/#{$$}/"", ""/PID/"").sub(/\d+\z/, ""N"")
+end
+", @"
+true
+/proc/PID/fd/N
+/proc/PID/fd/N
+/proc/PID/fd/N
+");
+        }
+
+        /// <summary>
         /// Unix: an error from opening a file names rb_sysopen, the C function MRI names (rb_syserr_fail_path_in): ENOENT, EISDIR,
         /// EEXIST, ENOTDIR, from File.open, File.new, IO.read and IO.copy_stream. Expected output is CRuby 4.0's.
         /// </summary>
@@ -1531,6 +1616,139 @@ end
 ", @"
 ""string contains null byte""
 ""path name contains null byte""
+");
+        }
+
+        /// <summary>
+        /// A conversion error in a read leaves what follows the bad bytes to be read next, as MRI's read buffer keeps it: read and
+        /// gets raise, and the next one answers the rest; what came before the error is gone. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void IO_ReadAfterConversionError1() {
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+path = File.join(Dir.tmpdir, ""ir_invalid_read_#{$$}.txt"")
+begin
+  File.binwrite(path, ""あい\x80うえ\n2\n"")
+  open(path, ""r:utf-8:euc-jp"") { |f| (f.read rescue p [$!.class, $!.error_bytes]); p f.read }
+  open(path, ""r:utf-8:euc-jp"") { |f| (f.gets rescue p [$!.class, $!.error_bytes]); p f.gets, f.gets }
+  File.binwrite(path, ""a�b"")
+  open(path, ""r:utf-8:euc-jp"", invalid: :replace) { |f| (f.read rescue p $!.class); p f.read }
+  open(path, ""r:utf-8:euc-jp"", undef: :replace) { |f| p f.read }
+ensure
+  File.delete(path)
+end
+", @"
+[Encoding::InvalidByteSequenceError, ""\x80""]
+""\x{A4A6}\x{A4A8}\n2\n""
+[Encoding::InvalidByteSequenceError, ""\x80""]
+""\x{A4A6}\x{A4A8}\n""
+""2\n""
+Encoding::UndefinedConversionError
+""b""
+""a?b""
+");
+        }
+
+        /// <summary>
+        /// IO#read of a length past an Int32 that the host's memory could hold reads, as CRuby's does once io_setstrbuf has
+        /// made room for it; only a stream with more left than a string holds is the NoMemoryError. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void IO_ReadLongLength1() {
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+r, w = IO.pipe
+w.write ""foo\nbar""
+w.close
+p r.read(2**31)
+path = File.join(Dir.tmpdir, ""ir_bigread_#{$$}.txt"")
+File.write(path, ""abc"")
+p File.open(path) { |f| f.read(2**32 + 5) }
+p File.open(path) { |f| f.read(2**31 - 1) }
+p File.open(path) { |f| f.read(2**32, +"""") }
+File.delete(path)
+", @"
+""foo\nbar""
+""abc""
+""abc""
+""abc""
+");
+        }
+
+        /// <summary>
+        /// IO.sysopen of a directory asks open(2) for the access the mode names: for writing (File::WRONLY, File::RDWR, "w", "r+")
+        /// it raises Errno::EISDIR "Is a directory @ rb_sysopen - path", as MRI does, where it handed back a read-only descriptor;
+        /// read-only it still answers a descriptor. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void IO_SysopenDirectoryForWriting1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) { return; }
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |d|
+  { ""WRONLY"" => File::WRONLY, ""RDWR"" => File::RDWR, ""WRONLY|CREAT"" => File::WRONLY | File::CREAT, ""w"" => ""w"", ""r+"" => ""r+"",
+    ""RDONLY"" => File::RDONLY, ""r"" => ""r"" }.each do |label, mode|
+    r = (IO.sysopen(d, mode) rescue $!)
+    if r.is_a?(Integer)
+      p [label, :fd]
+      IO.for_fd(r).close
+    else
+      p [label, r.class, r.message.sub(d, ""DIR"")]
+    end
+  end
+end
+", @"
+[""WRONLY"", Errno::EISDIR, ""Is a directory @ rb_sysopen - DIR""]
+[""RDWR"", Errno::EISDIR, ""Is a directory @ rb_sysopen - DIR""]
+[""WRONLY|CREAT"", Errno::EISDIR, ""Is a directory @ rb_sysopen - DIR""]
+[""w"", Errno::EISDIR, ""Is a directory @ rb_sysopen - DIR""]
+[""r+"", Errno::EISDIR, ""Is a directory @ rb_sysopen - DIR""]
+[""RDONLY"", :fd]
+[""r"", :fd]
+");
+        }
+
+        /// <summary>
+        /// A converting read that fails gives back all the bytes it read and did not use, however many: after getbyte set up the push-back
+        /// room, a read past an invalid byte followed by 64K more raised IOError "ungetbyte failed" in place of the conversion error, and
+        /// the rest was lost. A program's own #ungetbyte of as much is still refused. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void IO_ReadAfterConversionErrorLong1() {
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |d|
+  path = File.join(d, ""f"")
+  File.binwrite(path, ""A\xFF"".b + ""x"" * 65536)
+  File.open(path, ""r:UTF-8:UTF-16LE"") do |f|
+    p f.getbyte
+    p((f.read rescue $!.class))
+    r = f.read
+    p r.bytesize, r.encoding, r[0, 2]
+  end
+  File.binwrite(path, ""A\xFFbc"".b)
+  File.open(path, ""r:UTF-8:UTF-16LE"") do |f|
+    p f.getbyte, (f.read rescue $!.class), f.read
+  end
+  File.binwrite(path, ""abc"")
+  File.open(path, ""r:UTF-8:UTF-16LE"") { |f| p f.read }
+  File.open(path) do |f|
+    f.getbyte
+    p((f.ungetbyte(""y"" * 65536) rescue $!))
+  end
+end
+", @"
+65
+Encoding::InvalidByteSequenceError
+131072
+#<Encoding:UTF-16LE>
+""xx""
+65
+Encoding::InvalidByteSequenceError
+""bc""
+""abc""
+#<IOError: ungetbyte failed>
 ");
         }
     }

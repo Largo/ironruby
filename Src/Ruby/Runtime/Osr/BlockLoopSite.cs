@@ -87,6 +87,11 @@ namespace IronRuby.Runtime.Osr {
         internal readonly int Depth;
         // the block's one parameter, or null if it has none
         internal readonly LocalVariable Parameter;
+        // The parameter is a local of the scope the block is in: the variable of a `for' (ParameterIsOuter). The copy assigns it
+        // there, as the block does, and it keeps the last element after the loop: it has no slot in the block's tuple.
+        internal bool ParameterIsOuter {
+            get { return Parameter != null && Parameter.DefinitionLexicalDepth != Depth; }
+        }
         // the block's other locals, each assigned by a statement of the body before anything reads it
         internal readonly LocalVariable/*!*/[]/*!*/ Locals;
         internal readonly string/*!*/ Name;
@@ -141,6 +146,14 @@ namespace IronRuby.Runtime.Osr {
         /// The parameter of a block given to an iterator, if it takes the block: at most one plain parameter,
         /// no optional, rest, block or keyword parameter. False when it does not.
         /// </summary>
+        /// <summary>
+        /// IR_FOR_LOOP_OSR=0: the body of a `for' is never outlined, as before. A `for x in list' is `list.each' with a block
+        /// whose variables are the scope's (PaddingLexicalScope): its variable is that scope's local, which the copy assigns
+        /// at the top of every iteration as it assigns a block's parameter, and the locals its body assigns are that scope's
+        /// too, which the copy reaches as it reaches any local of an enclosing scope.
+        /// </summary>
+        internal static readonly bool ForLoopsEnabled = Environment.GetEnvironmentVariable("IR_FOR_LOOP_OSR") != "0";
+
         internal static bool TryGetParameter(BlockDefinition/*!*/ ast, int depth, out LocalVariable parameter) {
             parameter = null;
             var parameters = ast.Parameters;
@@ -154,8 +167,13 @@ namespace IronRuby.Runtime.Osr {
             }
             if (parameters.Mandatory.Length == 1) {
                 parameter = parameters.Mandatory[0] as LocalVariable;
-                if (parameter == null || parameter.DefinitionLexicalDepth != depth) {
+                if (parameter == null) {
                     return false;
+                }
+                if (parameter.DefinitionLexicalDepth != depth) {
+                    // the variable of a `for', a local of the scope the loop is in
+                    return ForLoopsEnabled && ast.DefinedScope is IronRuby.Compiler.PaddingLexicalScope &&
+                        parameter.DefinitionLexicalDepth == depth - 1;
                 }
             }
             return true;
@@ -475,8 +493,9 @@ namespace IronRuby.Runtime.Osr {
             _osr = new OsrLoopSite(info.Name + " (" + kind.ToString().ToLowerInvariant() + ")");
 
             // the block's locals keep the slots its body gives them, the counter and the limit go after
-            int first = (info.Parameter != null) ? info.Parameter.ClosureIndex + 1 : 0;
-            bool compiled = info.Parameter == null || info.Parameter.ClosureIndex >= 0;
+            bool ownParameter = info.Parameter != null && !info.ParameterIsOuter;
+            int first = ownParameter ? info.Parameter.ClosureIndex + 1 : 0;
+            bool compiled = !ownParameter || info.Parameter.ClosureIndex >= 0;
             foreach (var local in info.Locals) {
                 first = Math.Max(first, local.ClosureIndex + 1);
                 compiled &= local.ClosureIndex >= 0;
@@ -514,7 +533,8 @@ namespace IronRuby.Runtime.Osr {
             _osr.ScopeArgIndex = depth + 2;
             // Run reads back only the counter and what a select kept (the hidden locals), and clears the tuple
             var dead = new List<LocalVariable>(info.Locals);
-            if (info.Parameter != null) {
+            // a `for' variable is the scope's, and keeps the last element after the loop
+            if (info.Parameter != null && !info.ParameterIsOuter) {
                 dead.Add(info.Parameter);
             }
             _osr.DeadAtExit = dead;

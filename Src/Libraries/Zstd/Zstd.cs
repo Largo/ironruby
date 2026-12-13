@@ -625,6 +625,7 @@ namespace IronRuby.StandardLibrary.Zstd {
             }
 
             [RubyConstructor]
+            [MethodImpl(MethodImplOptions.NoInlining)]
             public static CDict/*!*/ Create(RubyClass/*!*/ self, params object[]/*!*/ args) {
                 var result = new CDict(self);
                 Initialize(self.Context, result, args);
@@ -679,6 +680,7 @@ namespace IronRuby.StandardLibrary.Zstd {
             }
 
             [RubyConstructor]
+            [MethodImpl(MethodImplOptions.NoInlining)]
             public static DDict/*!*/ Create(RubyClass/*!*/ self, object dict) {
                 var result = new DDict(self);
                 Initialize(self.Context, result, dict);
@@ -739,6 +741,7 @@ namespace IronRuby.StandardLibrary.Zstd {
 
             [RubyConstructor]
             [ReceivesKeywords]
+            [MethodImpl(MethodImplOptions.NoInlining)]
             public static StreamingCompress/*!*/ Create(RubyClass/*!*/ self, params object[]/*!*/ args) {
                 var result = new StreamingCompress(self);
                 Initialize(self.Context, result, args);
@@ -870,6 +873,7 @@ namespace IronRuby.StandardLibrary.Zstd {
 
             [RubyConstructor]
             [ReceivesKeywords]
+            [MethodImpl(MethodImplOptions.NoInlining)]
             public static StreamingDecompress/*!*/ Create(RubyClass/*!*/ self, params object[]/*!*/ args) {
                 var result = new StreamingDecompress(self);
                 Initialize(self.Context, result, args);

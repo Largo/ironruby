@@ -116,6 +116,7 @@ namespace IronRuby.Builtins {
         #region Ruby Constructors
 
         [RubyConstructor]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static RubyIO/*!*/ CreateFile(
             ConversionStorage<int?>/*!*/ toInt,
             ConversionStorage<IDictionary<object, object>>/*!*/ toHash,
@@ -125,7 +126,10 @@ namespace IronRuby.Builtins {
             [Optional]object optionsOrMode,
             [Keywords, Optional]object options) {
 
-            return Reinitialize(toInt, toHash, toStr, new RubyIO(self.Context), descriptor, optionsOrMode, options);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            RubyIO kept = Reinitialize(toInt, toHash, toStr, new RubyIO(self.Context), descriptor, optionsOrMode, options);
+            GC.KeepAlive(toInt);
+            return kept;
         }
 
         [RubyMethod("initialize", RubyMethodAttributes.PrivateInstance)]
@@ -617,14 +621,19 @@ namespace IronRuby.Builtins {
             if (RubyFileOps.DirectoryExists(self.Context, path)) {
                 // open(2) takes a directory read-only, and MRI hands that descriptor back. The CLR
                 // has no stream for a directory, so it goes into the table as a bare descriptor.
+                // The access asked for goes to open(2) as it is (IOMode's 0, 1 and 2 are O_RDONLY,
+                // O_WRONLY and O_RDWR): for writing it refuses a directory with EISDIR, as MRI's
+                // open does, rather than a read-only descriptor the caller did not ask for.
                 if (!Posix.IsAvailable) {
                     return -1;
                 }
                 string directory = self.Context.DecodePath(path);
                 int errno;
-                int fd = Posix.Open(directory, Posix.O_RDONLY | Posix.O_CLOEXEC, out errno);
+                int access = (int)(info.Mode & IOMode.ReadWriteMask);
+                int fd = Posix.Open(directory, access | Posix.O_CLOEXEC, out errno);
                 if (fd < 0) {
-                    throw Posix.Error(errno, directory, self.Context);
+                    // "Is a directory @ rb_sysopen - path", as MRI's rb_sysopen fails
+                    throw RubyExceptions.CreateErrno(self.Context, errno, directory, "rb_sysopen");
                 }
                 return self.Context.AllocateFileDescriptor(new DescriptorStream(fd, true, false, true));
             }
@@ -2147,6 +2156,46 @@ namespace IronRuby.Builtins {
         }
 
         /// <summary>
+        /// A length past an Int32. MRI takes it as a C long (NUM2LONG: a RangeError past one) and, in io_setstrbuf, makes room
+        /// for it before it reads: in a buffer given, whose rb_str_modify_expand refuses a length that with the encoding's
+        /// terminator passes LONG_MAX ("string size too big"), or in a new string. Allocating that much fails when the length
+        /// and terminator pass LONG_MAX ("too large allocation size") or the host has not the memory ("failed to allocate
+        /// memory"); otherwise it reads. Here a length the host's memory could hold reads as much as a string can hold (an
+        /// array's worth), and only a stream with more than that left is the NoMemoryError.
+        /// </summary>
+        [RubyMethod("read")]
+        public static MutableString Read(RubyIO/*!*/ self, [NotNull]BigInteger bytes, [DefaultProtocol, Optional]MutableString buffer) {
+            self.RequireReadable();
+            if (bytes > Int64.MaxValue || bytes < Int64.MinValue) {
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateRangeError("bignum too big to convert into 'long'"));
+            }
+            if (bytes.Sign < 0) {
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative length {0} given", bytes));
+            }
+            int terminator = (buffer != null) ? buffer.Encoding.MinBytesPerChar : 1;
+            bool overflows = (long)bytes > Int64.MaxValue - terminator;
+            if (buffer != null && overflows) {
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("string size too big"));
+            }
+            if (overflows) {
+                throw new OutOfMemoryException("too large allocation size");
+            }
+            if ((long)bytes + terminator > GC.GetGCMemoryInfo().TotalAvailableMemoryBytes) {
+                throw new OutOfMemoryException("failed to allocate memory");
+            }
+            int cap = Array.MaxLength - terminator;
+            var result = Read(self, cap, buffer, true);
+            if (result != null && result.GetByteCount() >= cap) {
+                throw new OutOfMemoryException("failed to allocate memory");
+            }
+            return result;
+        }
+
+        // The most a read that waits for the whole length asks of the stream at a time: what it asks for is allocated, and a
+        // length near Int32.MaxValue is more than an array holds.
+        private const int ReadChunk = 64 * 1024 * 1024;
+
+        /// <summary>
         /// IO#read(n) reads n bytes, or what is left before the end of the stream: a pipe or a
         /// socket hands back what it has so far, and the rest is waited for (each wait bounded by
         /// IO#timeout). #sysread is a single read, and answers what that one read brought.
@@ -2159,10 +2208,10 @@ namespace IronRuby.Builtins {
             self.RequireByteReadable();
 
             buffer = PrepareReadBuffer(self, buffer);
-            int bytesRead = self.AppendBytes(buffer, bytes);
+            int bytesRead = self.AppendBytes(buffer, fully ? Math.Min(bytes, ReadChunk) : bytes);
             if (fully && bytesRead > 0) {
                 int more;
-                while (bytesRead < bytes && (more = self.AppendBytes(buffer, bytes - bytesRead)) > 0) {
+                while (bytesRead < bytes && (more = self.AppendBytes(buffer, Math.Min(bytes - bytesRead, ReadChunk))) > 0) {
                     bytesRead += more;
                 }
             }
@@ -3384,6 +3433,19 @@ namespace IronRuby.Builtins {
             byte[] data = bytes.ToByteArray();
             if (data.Length > 0) {
                 self.RequirePushBackRoom(data.Length);
+                PushBack(self, data, 0, data.Length);
+            }
+        }
+
+        // What a read the prelude converts (IO#__transcode__) gives back after a conversion error: the bytes it read
+        // and did not use, which MRI's read buffer still has. They were the stream's, so the limit #ungetbyte has on
+        // what a program may push back does not apply - a read of 64K left more than that, and #ungetbyte then failed
+        // with IOError before restoring anything, in place of the conversion error.
+        [RubyMethod("__ir_restore_bytes__", RubyMethodAttributes.PrivateInstance)]
+        public static void RestoreBytes(RubyIO/*!*/ self, [NotNull]MutableString/*!*/ bytes) {
+            self.RequireByteReadable();
+            byte[] data = bytes.ToByteArray();
+            if (data.Length > 0) {
                 PushBack(self, data, 0, data.Length);
             }
         }

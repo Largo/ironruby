@@ -370,7 +370,10 @@ namespace IronRuby.Builtins {
                 return ClrInteger.PowerSlow(slow, Protocols.Normalize(self), exponent,
                     () => Math.Pow(Protocols.ToDouble(self), Protocols.ToDouble(exponent)));
             }
-            return PowerNonNegative(self, exponent);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = PowerNonNegative(self, exponent);
+            GC.KeepAlive(slow);
+            return kept;
         }
 
         /// <summary>
@@ -387,7 +390,10 @@ namespace IronRuby.Builtins {
             if (exponent < 0) {
                 return ClrInteger.PowerSlow(slow, self, exponent, () => Math.Pow(Protocols.ToDouble(self), exponent));
             }
-            return PowerNonNegative(self, exponent);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = PowerNonNegative(self, exponent);
+            GC.KeepAlive(slow);
+            return kept;
         }
 
         /// <summary>
@@ -534,7 +540,10 @@ namespace IronRuby.Builtins {
                 // a Complex (rational.rb)
                 return ClrInteger.PowerSlow(slow, self, exponent, () => Math.Pow(Protocols.ConvertToDouble(context, self), exponent));
             }
-            return Math.Pow(Protocols.ConvertToDouble(context, self), exponent);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = Math.Pow(Protocols.ConvertToDouble(context, self), exponent);
+            GC.KeepAlive(slow);
+            return kept;
         }
 
         /// <summary>
@@ -546,8 +555,11 @@ namespace IronRuby.Builtins {
         public static object Power(BinaryOpStorage/*!*/ coercionStorage, BinaryOpStorage/*!*/ binaryOpSite,
             CallSiteStorage<Func<CallSite, object, object, object>>/*!*/ slow, object/*!*/ self, object exponent) {
             // coerced the way rational.rb's __ir_num_coerce_bin__ does it
-            return ClrInteger.PowerSlow(slow, self, exponent,
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            object kept = ClrInteger.PowerSlow(slow, self, exponent,
                 () => Protocols.CoerceAndApply(coercionStorage, binaryOpSite, "**", self, exponent));
+            GC.KeepAlive(coercionStorage);
+            return kept;
         }
 
         #endregion
@@ -595,9 +607,21 @@ namespace IronRuby.Builtins {
         /// <returns>self % other, as Fixnum or Bignum</returns>
         /// <remarks>Coerces self and other using other.coerce(self) then dynamically invokes %</remarks>
         // #modulo is #% under another name in MRI, so both coerce and then ask for "%".
-        [RubyMethod("%"), RubyMethod("modulo")]
+        [RubyMethod("%")]
         public static object ModuloOp(BinaryOpStorage/*!*/ coercionStorage, BinaryOpStorage/*!*/ binaryOpSite, object/*!*/ self, object other) {
             return Protocols.CoerceAndApply(coercionStorage, binaryOpSite, "%", self, other);
+        }
+
+        // MRI names the frame by the name called (`Integer#modulo', of 7.modulo(Object.new)'s coercion error): a method of its
+        // own for the name, the same method (SameRubyMethodAttribute)
+        [RubyMethod("modulo")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        [SameRubyMethod("ModuloOp")]
+        public static object ModuloOpCalledModulo(BinaryOpStorage/*!*/ coercionStorage, BinaryOpStorage/*!*/ binaryOpSite, object/*!*/ self, object other) {
+            // not a tail call, which would leave this frame out
+            object result = ModuloOp(coercionStorage, binaryOpSite, self, other);
+            GC.KeepAlive(other);
+            return result;
         }
 
         #endregion
@@ -1299,6 +1323,7 @@ namespace IronRuby.Builtins {
         /// through to Numeric's own to_f behaviour.
         /// </remarks>
         [RubyMethod("coerce")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static RubyArray/*!*/ Coerce(BigInteger/*!*/ self, [NotNull]BigInteger/*!*/ other) {
             return RubyOps.MakeArray2(Protocols.Normalize(other), Protocols.Normalize(self));
         }
@@ -1308,31 +1333,28 @@ namespace IronRuby.Builtins {
         /// rb_big2dbl does.
         /// </summary>
         [RubyMethod("coerce")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static RubyArray/*!*/ Coerce(RubyContext/*!*/ context, BigInteger/*!*/ self, double other) {
-            return RubyOps.MakeArray2(other, Protocols.ConvertToDouble(context, self));
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            RubyArray kept = RubyOps.MakeArray2(other, Protocols.ConvertToDouble(context, self));
+            GC.KeepAlive(context);
+            return kept;
         }
 
         [RubyMethod("coerce")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static RubyArray/*!*/ Coerce(ConversionStorage<double>/*!*/ tof1, ConversionStorage<double>/*!*/ tof2,
             object/*!*/ self, object other) {
-            return Numeric.Coerce(tof1, tof2, self, other);
+            // (not a tail call, which optimized code made of it, taking this frame with it: see RangeOps.Each)
+            RubyArray kept = Numeric.Coerce(tof1, tof2, self, other);
+            GC.KeepAlive(tof1);
+            return kept;
         }
 
         #endregion
 
         #endregion
 
-        #region hash
-
-        /// <summary>
-        /// Compute a hash based on the value of self. 
-        /// </summary>
-        [RubyMethod("hash")]
-        public static int Hash(BigInteger/*!*/ self) {
-            return RubyUtils.GetIntegerHashCode(self);
-        }
-
-        #endregion
 
         #region Helpers
 
