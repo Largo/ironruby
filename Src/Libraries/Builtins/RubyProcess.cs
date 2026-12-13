@@ -582,6 +582,14 @@ namespace IronRuby.Builtins {
                         ThreadOps.RaiseAsyncException(self.Context, mainThread, signalled);
                         continue;
                     }
+
+                    // On the main thread itself MRI queues the signal as any interrupt and checks for it at once,
+                    // so a handle_interrupt(SignalException => :never) mask holds it back until the block ends,
+                    // and :on_blocking until the next blocking operation - as Thread#raise on the current thread.
+                    if (RubyUtils.GetInterruptTiming(signalled) != RubyUtils.InterruptImmediate) {
+                        RubyUtils.ParkAsyncException(System.Threading.Thread.CurrentThread, signalled);
+                        continue;
+                    }
                     throw signalled;
                 }
 

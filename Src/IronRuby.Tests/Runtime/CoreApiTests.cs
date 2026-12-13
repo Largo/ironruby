@@ -259,6 +259,14 @@ end
 p sender.value
 p caught
 begin
+  Thread.handle_interrupt(SignalException => :never) do
+    p Process.kill(:INT, Process.pid)
+    p Thread.pending_interrupt?
+  end
+rescue Interrupt
+  puts ""main late""
+end
+begin
   Thread.new { Process.kill(:TERM, Process.pid) }.join
   sleep 1
 rescue SignalException => e
@@ -271,6 +279,9 @@ slept
 late
 1
 Interrupt
+1
+true
+main late
 #<SignalException: SIGTERM>
 ");
         }
