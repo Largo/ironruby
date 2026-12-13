@@ -2564,6 +2564,52 @@ File.delete(path, path + ""b"")
         }
 
         /// <summary>
+        /// Read-ahead that a pipe or socket cannot give back is kept to be read after a #write or a #flush, as MRI keeps
+        /// it for an FMODE_DUPLEX stream: a socket's #getbyte, which fills the buffer, and then a #write raised, seeking.
+        /// A pipe that is not duplex loses it at its first #flush, and keeps it after that (MRI's io_unread). Expected
+        /// output is CRuby 4.0's.
+        /// </summary>
+        public void IO_UnseekableReadAheadKept1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+require 'socket'
+r, w = IO.pipe
+w.write ""abc""; w.flush
+p r.getc
+r.ungetc ""x""
+r.flush
+p((r.read_nonblock(10) rescue $!.class))
+w.write ""def""; w.flush
+p r.getc
+r.flush
+p r.read_nonblock(10)
+a, b = UNIXSocket.pair
+a.write ""ab""
+p b.getbyte
+b.flush
+p b.read_nonblock(10)
+a.write ""cd""
+p b.getbyte
+b.write ""x""
+p a.readpartial(10)
+p b.getbyte
+", @"
+""a""
+IO::EAGAINWaitReadable
+""d""
+""ef""
+97
+""b""
+99
+""x""
+100
+");
+        }
+
+        /// <summary>
         /// Off Windows a file name is bytes, which MRI tags with the filesystem encoding (the default external one, BINARY
         /// included) without converting them, and takes as they are whatever the encoding of the string naming a file
         /// (CRuby's TestDir_M17N#test_filename_utf8_raw_jp_name and #test_filename_as_bytes_extutf8). Expected output is
