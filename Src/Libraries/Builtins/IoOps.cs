@@ -2953,9 +2953,24 @@ namespace IronRuby.Builtins {
                 self.RequireReadable();
                 return ReadPendingChar(transcode, universal, self);
             }
-            object c = GetcFromStream(transcode, universal, self);
+            object c = OneConvertedChar(transcode, universal, self, GetcFromStream(transcode, universal, self));
             if (c == null) {
                 self.ClearPendingChars();
+            }
+            return c;
+        }
+
+        /// <summary>
+        /// The first character of what the stream converted, the rest kept in the character buffer for the next read, as MRI's
+        /// io_getc takes one off its cbuf: the bytes handed to a converter can come out as more than one character (an invalid
+        /// sequence replaced with invalid: :replace, and the byte after it that the converter read again).
+        /// </summary>
+        private static object OneConvertedChar(TranscodeStorage/*!*/ transcode, TranscodeStorage/*!*/ universal, RubyIO/*!*/ self, object c) {
+            var text = c as MutableString;
+            if (text != null && self.Enc2 != null && text.GetByteCount() > 1 && text.GetCharCount() > 1) {
+                byte[] bytes = text.ToByteArray();
+                self.AppendPendingChars(bytes, 0, bytes.Length);
+                return ReadPendingChar(transcode, universal, self);
             }
             return c;
         }
@@ -3017,7 +3032,8 @@ namespace IronRuby.Builtins {
 
         // The next character of the converted text: what is pending, then the stream's.
         private static MutableString ReadConvertedChar(TranscodeStorage/*!*/ transcode, TranscodeStorage/*!*/ universal, RubyIO/*!*/ self) {
-            return self.HasPendingChars ? ReadPendingChar(transcode, universal, self) : GetcFromStream(transcode, universal, self) as MutableString;
+            return self.HasPendingChars ? ReadPendingChar(transcode, universal, self) :
+                OneConvertedChar(transcode, universal, self, GetcFromStream(transcode, universal, self)) as MutableString;
         }
 
         /// <summary>
@@ -3124,12 +3140,13 @@ namespace IronRuby.Builtins {
                 && self.PeekByteNormalizeEoln() == '\n') {
                 first = self.ReadByteNormalizeEoln();
             }
-            MutableString c = ReadCharacter(self, (byte)first, encoding);
+            bool converting = self.Enc2 != null || self.ConversionOptions != null;
+            MutableString c = converting ? ReadConvertedUnit(self, (byte)first, encoding) : ReadCharacter(self, (byte)first, encoding);
             // In a wide encoding the "\r" and the "\n" are characters to compare, not bytes.
             if (encoding.MinBytesPerChar > 1 && IsUniversalNewline(universal, self) && IsCharacter(c, encoding, "\r")) {
                 int next = self.ReadByteNormalizeEoln();
                 if (next != -1) {
-                    MutableString following = ReadCharacter(self, (byte)next, encoding);
+                    MutableString following = converting ? ReadConvertedUnit(self, (byte)next, encoding) : ReadCharacter(self, (byte)next, encoding);
                     if (IsCharacter(following, encoding, "\n")) {
                         c = following;
                     } else {
@@ -3138,7 +3155,7 @@ namespace IronRuby.Builtins {
                     }
                 }
             }
-            if (self.Enc2 != null || self.ConversionOptions != null) {
+            if (converting) {
                 var site = transcode.GetCallSite("__transcode__", new RubyCallSignature(1, RubyCallFlags.HasImplicitSelf));
                 return site.Target(site, self, c);
             }
@@ -3167,7 +3184,7 @@ namespace IronRuby.Builtins {
         /// the shortest valid run of up to four bytes is the character, and the lead byte alone
         /// when there is none. Bytes read past the character are pushed back.
         /// </summary>
-        private static MutableString/*!*/ ReadCharacter(RubyIO/*!*/ self, byte first, RubyEncoding/*!*/ encoding) {
+        private static MutableString/*!*/ ReadCharacter(RubyIO/*!*/ self, byte first, RubyEncoding/*!*/ encoding, bool keepPrefix = false) {
             if ((first < 0x80 && encoding.IsAsciiIdentity) || encoding == RubyEncoding.Binary) {
                 return MutableString.CreateBinary(new byte[] { first }, encoding);
             }
@@ -3205,6 +3222,11 @@ namespace IronRuby.Builtins {
                         break;
                     }
                     if (next < low || next > high) {
+                        if (keepPrefix) {
+                            // the byte goes with the sequence it breaks, which a converter then gives back to be read again
+                            bytes[count++] = (byte)next;
+                            break;
+                        }
                         self.PushBack((byte)next);
                         PushBack(self, bytes, 1, count);
                         count = 1;
@@ -3229,6 +3251,63 @@ namespace IronRuby.Builtins {
                 }
                 bytes[count++] = (byte)next;
             }
+        }
+
+        /// <summary>
+        /// What a stream that converts from UTF-16 or UTF-32 hands its converter at a time, as MRI's transcoder reads it: a code
+        /// unit, and in UTF-16 a high surrogate together with the unit after it. That is a character when the unit is a low
+        /// surrogate; when it is not, converting the pair fails on the high surrogate and gives the unit back to be read again
+        /// ("\x00\xD8" followed by "A\x00"), as MRI's does. A unit cut short by the end of the stream is incomplete. Other
+        /// encodings are read a character at a time (ReadCharacter).
+        /// </summary>
+        private static MutableString/*!*/ ReadConvertedUnit(RubyIO/*!*/ self, byte first, RubyEncoding/*!*/ encoding) {
+            int unit;
+            bool bigEndian;
+            switch (encoding.CodePage) {
+                case RubyEncoding.CodePageUTF16LE: unit = 2; bigEndian = false; break;
+                case RubyEncoding.CodePageUTF16BE: unit = 2; bigEndian = true; break;
+                case RubyEncoding.CodePageUTF32LE: unit = 4; bigEndian = false; break;
+                case RubyEncoding.CodePageUTF32BE: unit = 4; bigEndian = true; break;
+                default:
+                    // A transcoder fails on the whole of a UTF-8 sequence that a byte breaks off and reads that byte again
+                    // ("\xE3\x81" followed by "a"): the converter is handed both.
+                    var c = ReadCharacter(self, first, encoding, keepPrefix: self.Enc2 != null);
+                    if (self.Enc2 == null && c.GetByteCount() > 1 && c.ContainsInvalidCharacters()) {
+                        // Only newline decorators: MRI's io_getc measures the text they pass through, where a
+                        // character the end of the stream cut short is its first byte alone (rb_enc_mbclen).
+                        byte[] read = c.ToByteArray();
+                        PushBack(self, read, 1, read.Length);
+                        return MutableString.CreateBinary(new byte[] { first }, encoding);
+                    }
+                    return c;
+            }
+
+            byte[] bytes = new byte[4];
+            bytes[0] = first;
+            int count = 1;
+            while (count < unit) {
+                int next = self.ReadByteNormalizeEoln();
+                if (next == -1) {
+                    return MutableString.CreateBinary(Slice(bytes, count), encoding);
+                }
+                bytes[count++] = (byte)next;
+            }
+            if (unit == 2 && (bytes[bigEndian ? 0 : 1] & 0xFC) == 0xD8) {
+                // a high surrogate: the unit after it goes with it
+                while (count < 4) {
+                    int next = self.ReadByteNormalizeEoln();
+                    if (next == -1) {
+                        break;
+                    }
+                    bytes[count++] = (byte)next;
+                }
+                if (count < 4) {
+                    // the end of the stream: the high surrogate is incomplete, and what follows it is read again
+                    PushBack(self, bytes, 2, count);
+                    count = 2;
+                }
+            }
+            return MutableString.CreateBinary(Slice(bytes, count), encoding);
         }
 
         private static byte[]/*!*/ Slice(byte[]/*!*/ bytes, int count) {

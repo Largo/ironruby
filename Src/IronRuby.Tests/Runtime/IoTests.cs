@@ -1651,6 +1651,71 @@ end
         }
 
         /// <summary>
+        /// A stream that converts what it reads hands its converter what MRI's transcoder would read at a time: a UTF-16 high
+        /// surrogate with the unit after it, a UTF-32 unit, a UTF-8 sequence with the byte that breaks it off. An invalid one fails
+        /// with MRI's error and readagain bytes, and what comes out as more than one character (invalid: :replace) is read a
+        /// character at a time. With only a newline decorator, a UTF-8 character cut short by the end of the stream is read a
+        /// byte at a time (CRuby's TestIO_M17N#test_getc_invalid3, #test_getc_newlineconv_invalid,
+        /// #test_read_utf16le_invalid_surrogate_split_across_reads). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void IO_GetcConvertedInvalid1() {
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+path = File.join(Dir.tmpdir, ""ir_getc_invalid_#{$$}"")
+read = ->(mode) do
+  a = []
+  File.open(path, mode) do |f|
+    loop do
+      c = f.getc rescue (a << [$!.error_bytes, $!.readagain_bytes]; next)
+      break unless c
+      a << c.b
+    end
+  end
+  p a
+end
+[[""UTF-16LE"", ""\x42\x30\x00\xd8\x46\x30\x00\xdc\x3d\xd8\x00\xde\x00\xd8""], [""UTF-16BE"", ""\x30\x42\xd8\x00\x30\x46\xd8\x3d\xde\x00\xd8""],
+ [""UTF-32LE"", ""\x42\x30\x00\x00\x00\xd8\x00\x00\x41\x00\x00""]].each do |enc, data|
+  File.binwrite(path, data)
+  read.(""rb:#{enc}:UTF-8"")
+end
+[""\xE3\x81"", ""\xE3\x81a""].each do |data|
+  File.binwrite(path, data)
+  [""rt:UTF-8"", ""r:UTF-8"", ""rt:UTF-8:EUC-JP""].each { |mode| read.(mode) }
+end
+File.binwrite(path, ""\x00\xD8\x41\x00\x42\x00\x0a\x00C\x00"")
+File.open(path, ""rb:UTF-16LE:UTF-8"") do |f|
+  begin; f.gets; rescue => e; p e, e.error_bytes, e.readagain_bytes; end
+  p f.gets, f.gets
+end
+File.binwrite(path, ""\xE3\x81ab"")
+File.open(path, ""r:UTF-8:EUC-JP"", invalid: :replace) { |f| p f.getc, f.getc, f.getc }
+File.binwrite(path, ""\x00\xD8\x46\x30\x41\x00"")
+File.open(path, ""rb:UTF-16LE:UTF-8"", invalid: :replace) { |f| p f.each_char.map(&:b) }
+File.delete(path)
+", @"
+[""\xE3\x81\x82"", [""\x00\xD8"", ""F0""], ""\xE3\x81\x86"", [""\x00\xDC"", nil], ""\xF0\x9F\x98\x80"", [""\x00\xD8"", nil]]
+[""\xE3\x81\x82"", [""\xD8\x00"", ""0""], ""\xE3\x81\x86"", ""\xF0\x9F\x98\x80"", [""\xD8"", nil]]
+[""\xE3\x81\x82"", [""\x00\xD8\x00\x00"", nil], [""A\x00\x00"", nil]]
+[""\xE3"", ""\x81""]
+[""\xE3\x81""]
+[[""\xE3\x81"", nil]]
+[""\xE3"", ""\x81"", ""a""]
+[""\xE3"", ""\x81"", ""a""]
+[[""\xE3\x81"", ""a""], ""a""]
+#<Encoding::InvalidByteSequenceError: ""\x00\xD8"" followed by ""A\x00"" on UTF-16LE>
+""\x00\xD8""
+""A\x00""
+""AB\n""
+""C""
+""?""
+""a""
+""b""
+[""\xEF\xBF\xBD"", ""\xE3\x81\x86"", ""A""]
+");
+        }
+
+        /// <summary>
         /// An escaped character in a bracket expression is that character: "[a\-c]" is 'a', '-' and 'c', not the range
         /// a-c, and an escaped '!' does not negate (CRuby's TestFnmatch#test_escape).
         /// </summary>
