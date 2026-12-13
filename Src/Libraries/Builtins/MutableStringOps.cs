@@ -4187,7 +4187,7 @@ namespace IronRuby.Builtins {
         /// it as a JIS X 0208 pair (U+00A2 as 0x2171, where .NET's ISO-2022-JP takes U+FFE0 for
         /// it). The character .NET's encoder writes as that pair, or null for one MRI leaves undefined.
         /// </summary>
-        private static string Iso2022JPCharacter(string/*!*/ piece, RubyEncoding/*!*/ to) {
+        internal static string Iso2022JPCharacter(string/*!*/ piece, RubyEncoding/*!*/ to) {
             byte[] euc;
             try {
                 euc = RubyEncoding.EUCJP.StrictEncoding.GetBytes(piece);

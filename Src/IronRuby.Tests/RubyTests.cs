@@ -1368,6 +1368,7 @@ namespace IronRuby.Tests {
                 Encoding_ConvPathDecoratorBinary1,
                 Module_NameEncoding1,
                 Encoding_StatelessIso2022Jp1,
+                Encoding_ConverterIso2022JP1,
                 Encoding_AsciiIncompatible1,
                 Encoding_AsciiIncompatibleLines1,
                 Encoding_AsciiIncompatibleGsub1,
