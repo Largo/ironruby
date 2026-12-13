@@ -158,7 +158,7 @@ namespace IronRuby.Builtins {
         /// would hold the file's next block behind them.
         /// </summary>
         public bool HoldsWhatMriBuffers {
-            get { return _bufferCount > 0 && (ReadAheadCount > 0 || !_stream.CanSeek); }
+            get { return _bufferCount > 0 && (ReadAheadCount > 0 || !StreamCanSeek); }
         }
 
         private int LoadBuffer(int count) {
@@ -416,8 +416,21 @@ namespace IronRuby.Builtins {
         /// a read waits no longer than a read of one byte. A file is read as little as asked,
         /// so that its position stays simple (HasReadAheadInMri); 0 for one.
         /// </summary>
+        // Whether the stream can seek, false for one that cannot say (RubyPipe once threw from it).
+        private bool StreamCanSeek {
+            get {
+                try {
+                    return _stream.CanSeek;
+                } catch (NotImplementedException) {
+                    return false;
+                } catch (NotSupportedException) {
+                    return false;
+                }
+            }
+        }
+
         private int UnseekableFillCount() {
-            if (_stream.CanSeek) {
+            if (StreamCanSeek) {
                 return 0;
             }
             return (_buffer != null ? _buffer.Length : _defaultBufferSize) - _bufferCount;
