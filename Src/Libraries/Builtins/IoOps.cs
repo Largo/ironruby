@@ -469,6 +469,7 @@ namespace IronRuby.Builtins {
             if (file != null && sourceFile != null) {
                 file.Path = sourceFile.Path;
                 file.PathEncoding = sourceFile.PathEncoding;
+                file.OriginalPath = sourceFile.OriginalPath;
             } else if (file == null) {
                 SetIOPath(self, GetIOPath(source));
             }
@@ -562,6 +563,7 @@ namespace IronRuby.Builtins {
             if (file != null) {
                 file.Path = io.Context.DecodePath(path);
                 file.PathEncoding = path.Encoding;
+                file.OriginalPath = path.Clone();
             } else {
                 SetIOPath(io, path.Clone());
             }

@@ -2145,6 +2145,37 @@ false
         }
 
         /// <summary>
+        /// File#path answers the bytes the file was opened with, even where the name the system was asked for came from
+        /// them read as UTF-8 ("\xC2\xA1" in ISO-8859-1 opens "\u00A1"), from which the string's own encoding would make
+        /// other bytes. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void File_PathKeepsOpenedBytes1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |dir|
+  Dir.chdir(dir) do
+    File.write(""\u00A1"", ""x"")
+    n = ""\xC2\xA1"".dup.force_encoding(""ISO-8859-1"")
+    File.open(n) { |f| p f.path.encoding, f.path.bytes, f.read }
+    File.open(""\xC2\xA1"".dup.force_encoding(""EUC-JP"")) { |f| p f.path.encoding, f.path.bytes }
+    p File.new(n).to_path.bytes
+  end
+end
+", @"
+#<Encoding:ISO-8859-1>
+[194, 161]
+""x""
+#<Encoding:EUC-JP>
+[194, 161]
+[194, 161]
+");
+        }
+
+        /// <summary>
         /// Signal.list's names are the interned frozen strings, the same objects on every call
         /// (CRuby's TestSignal#test_signal_list_dedupe_keys).
         /// </summary>

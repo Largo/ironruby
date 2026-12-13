@@ -144,6 +144,7 @@ namespace IronRuby.Builtins {
                     MutableString strPath = Protocols.CastToString(toStr, path);
                     self.Path = context.DecodePath(strPath);
                     self.PathEncoding = strPath.Encoding;
+                    self.OriginalPath = strPath.Clone();
                 }
             } else {
                 Reinitialize(self, Protocols.CastToPath(toPath, descriptorOrPath), info, permissions);
@@ -178,6 +179,7 @@ namespace IronRuby.Builtins {
 
             file.Path = strPath;
             file.PathEncoding = path.Encoding;
+            file.OriginalPath = path.Clone();
             // as RubyFile's constructor does: O_NOFOLLOW is for this open only, not the IO's mode
             file.Mode = info.Mode & ~IOMode.NoFollow;
             file.SetStream(stream);
@@ -2102,6 +2104,10 @@ namespace IronRuby.Builtins {
             self.RequireInitialized();
             if (self.Path == null) {
                 return null;
+            }
+            // the bytes it was opened with, which the name decoded from them need not give back
+            if (self.OriginalPath != null) {
+                return self.OriginalPath.Clone();
             }
             // File#path hands back the path in the encoding it was opened with, made from its characters: not from
             // EncodePath's text, which under LANG=C is the name's UTF-8 bytes in a BINARY string, and read back as

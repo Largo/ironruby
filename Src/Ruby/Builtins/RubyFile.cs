@@ -28,6 +28,13 @@ namespace IronRuby.Builtins {
         /// </summary>
         public RubyEncoding PathEncoding { get; set; }
 
+        /// <summary>
+        /// A copy of the string File.open was given, which File#path hands back as MRI's fptr->pathv
+        /// is: <see cref="Path"/> is what the system was asked for, and more than one string of an
+        /// encoding can name it ("\xC2\xA1" and "\xA1" in ISO-8859-1 both open "\u00A1").
+        /// </summary>
+        public MutableString OriginalPath { get; set; }
+
         public RubyFile(RubyContext/*!*/ context)
             : base(context) {
             Path = null;
