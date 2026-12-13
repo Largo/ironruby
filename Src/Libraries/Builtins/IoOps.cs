@@ -540,6 +540,9 @@ namespace IronRuby.Builtins {
             MutableString path = Protocols.CastToPath(toPath, pathObj);
             FlushBeforeReopen(io);
             Stream newStream = RubyFile.OpenFileStream(io.Context, path.ToString(path.Encoding.Encoding), info.Mode);
+            // O_NOFOLLOW is for this open only: MRI's fmode has no such flag, so a later reopen by
+            // path alone (ReopenMode(io.Mode)) follows a symbolic link again.
+            IOMode mode = info.Mode & ~IOMode.NoFollow;
             // reopened by path, an IO answers that path, and so does a File (MRI's rb_io_reopen
             // replaces fptr->pathv), whose #lstat then looks at the new one
             var file = io as RubyFile;
@@ -552,7 +555,7 @@ namespace IronRuby.Builtins {
             if (io.Closed) {
                 // Reopening a closed stream with a path is how it is brought back to life, so
                 // this one needs a descriptor again rather than the IOError a read would get.
-                io.Reset(newStream, info.Mode);
+                io.Reset(newStream, mode);
                 if (info.HasEncoding) {
                     io.SetEncodings(info.ExternalEncoding, info.InternalEncoding);
                 }
@@ -564,7 +567,7 @@ namespace IronRuby.Builtins {
             // writes through - or system and exec afterwards still reach the terminal.
             int native = io.KernelDescriptor;
             if (native == 1 || native == 2) {
-                var opened = new RubyIO(io.Context, newStream, info.Mode);
+                var opened = new RubyIO(io.Context, newStream, mode);
                 bool redirected;
                 try {
                     Stream ignored;
@@ -573,7 +576,7 @@ namespace IronRuby.Builtins {
                     opened.Close();
                 }
                 if (redirected) {
-                    io.Mode = info.Mode;
+                    io.Mode = mode;
                     if (info.HasEncoding) {
                         io.SetEncodings(info.ExternalEncoding, info.InternalEncoding);
                     }
@@ -586,7 +589,7 @@ namespace IronRuby.Builtins {
 
             io.Context.SetStream(io.GetFileDescriptor(), newStream);
             io.SetStream(newStream);
-            io.Mode = info.Mode;
+            io.Mode = mode;
 
             if (info.HasEncoding) {
                 io.SetEncodings(info.ExternalEncoding, info.InternalEncoding);

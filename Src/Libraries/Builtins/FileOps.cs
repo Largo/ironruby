@@ -171,7 +171,8 @@ namespace IronRuby.Builtins {
 
             file.Path = strPath;
             file.PathEncoding = path.Encoding;
-            file.Mode = info.Mode;
+            // as RubyFile's constructor does: O_NOFOLLOW is for this open only, not the IO's mode
+            file.Mode = info.Mode & ~IOMode.NoFollow;
             file.SetStream(stream);
             file.SetFileDescriptor(file.Context.AllocateFileDescriptor(stream));
 

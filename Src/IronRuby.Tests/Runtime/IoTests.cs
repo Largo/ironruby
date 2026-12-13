@@ -1852,6 +1852,46 @@ end
         }
 
         /// <summary>
+        /// O_NOFOLLOW is for the open it is given to: a File opened or reopened with it and then reopened by path alone
+        /// follows a symbolic link, as MRI's rb_io_reopen does (its fmode keeps no such flag).
+        /// </summary>
+        public void File_ReopenNoFollow1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |d|
+  Dir.chdir(d) do
+    File.write(""f"", ""x\n"")
+    File.write(""g"", ""y\n"")
+    File.symlink(""g"", ""l"")
+    io = File.open(""f"")
+    io.reopen(""f"", File::RDONLY | File::NOFOLLOW)
+    io.reopen(""l"")
+    p io.read
+    io.close
+    c = File.open(""f"")
+    c.close
+    c.reopen(""f"", File::RDONLY | File::NOFOLLOW)
+    c.reopen(""l"")
+    p c.read
+    c.close
+    File.open(""f"", File::RDONLY | File::NOFOLLOW) do |f|
+      f.reopen(""l"")
+      p f.read
+    end
+  end
+end
+", @"
+""y\n""
+""y\n""
+""y\n""
+");
+        }
+
+        /// <summary>
         /// IO#read(n, buffer) leaves the buffer as it was when Thread#kill ends the read while it
         /// waits (CRuby's TestIO#test_read_buffer_error); a frozen buffer is still refused first.
         /// </summary>

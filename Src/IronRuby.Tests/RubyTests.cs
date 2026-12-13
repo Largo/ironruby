@@ -1826,6 +1826,7 @@ namespace IronRuby.Tests {
                 IO_ReadAfterConversionErrorLong1,
                 IO_EpipeAfterReopen1,
                 File_OpenNoFollow1,
+                File_ReopenNoFollow1,
                 IO_ReadBufferKilled1,
                 IO_PutsOldWrite1,
                 IO_ReadLongLength1,
