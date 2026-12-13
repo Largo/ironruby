@@ -4871,11 +4871,13 @@ namespace IronRuby.Runtime {
 
         /// <summary>
         /// Off Windows a file name is bytes, and MRI tags them with the filesystem encoding without
-        /// converting them: under -EEUC-JP Dir.entries gives "\xE3\x81\x82" (UTF-8 bytes) in an EUC-JP
-        /// string, and under -EASCII-8BIT in a BINARY one. The bytes are the UTF-8 .NET reads the name
-        /// from; DecodePath reads them back so. A name made from bytes that are no UTF-8 ("\xA4\xA2" in
-        /// EUC-JP) has no .NET name, and is converted instead, so when the UTF-8 bytes are not valid in
-        /// the encoding (<paramref name="onlyValid"/>) the name is converted back while it can be.
+        /// converting them: under -EEUC-JP Dir.entries gives "\u00A1" as "\xC2\xA1" (UTF-8 bytes) in an
+        /// EUC-JP string, and under -EASCII-8BIT "\u3042" as "\xE3\x81\x82" in a BINARY one. The bytes
+        /// are the UTF-8 .NET reads the name from; DecodePath reads them back so. A name made from bytes
+        /// that are no UTF-8 ("\xA4\xA2" in EUC-JP) has no .NET name, and is converted instead, so when
+        /// the UTF-8 bytes are not valid in the encoding (<paramref name="onlyValid"/>) the name is
+        /// converted back while it can be: "\u3042" is "\xA4\xA2" under -EEUC-JP, where MRI gives
+        /// "\xE3\x81\x82".
         /// </summary>
         private static MutableString TryEncodeRawPath(string/*!*/ path, RubyEncoding/*!*/ encoding, bool onlyValid) {
             if (encoding == RubyEncoding.UTF8 || Path.DirectorySeparatorChar == '\\' || !encoding.IsAsciiIdentity) {
