@@ -395,6 +395,9 @@ namespace IronRuby.Builtins {
                 // io_reopen copies fptr->mode, FMODE_SYNC with it: STDOUT reopened onto STDERR
                 // writes through as STDERR does, and onto a pipe is buffered as the pipe's IO is.
                 self.AutoFlush = source.AutoFlush;
+                if (redirected == null && self.KernelDescriptor == 0) {
+                    redirected = AdoptStandardInput();
+                }
                 if (redirected != null) {
                     self.Context.SetStream(self.GetFileDescriptor(), redirected);
                     self.SetStream(redirected);
@@ -512,6 +515,16 @@ namespace IronRuby.Builtins {
         }
 
         /// <summary>
+        /// A new stream over descriptor 0 once dup2 has pointed it at another file. The console's
+        /// stream remembers the end of the input it reached, and buffers what it read ahead of
+        /// the old file; MRI's reopen drops its read buffer (rbuf.off = rbuf.len = 0) and reads
+        /// the new file from where the descriptor is. Null if 0 cannot be adopted.
+        /// </summary>
+        private static Stream AdoptStandardInput() {
+            return RubyIO.TryAdoptDescriptor(0);
+        }
+
+        /// <summary>
         /// Reopened by path alone, a stream keeps its access mode, and MRI opens the file the way
         /// that mode would: written to only, it is created and truncated (even $stdout, whose own
         /// mode never said so), appended to, it is created; read-write, it has to be there.
@@ -562,11 +575,11 @@ namespace IronRuby.Builtins {
                 return io;
             }
 
-            // A standard output stream is the descriptor a child process inherits, so, as with MRI's
+            // A standard stream is the descriptor a child process inherits, so, as with MRI's
             // dup2, the file has to become that descriptor rather than only the stream Ruby
-            // writes through - or system and exec afterwards still reach the terminal.
+            // reads or writes through - or system and exec afterwards still reach the terminal.
             int native = io.KernelDescriptor;
-            if (native == 1 || native == 2) {
+            if (native >= 0 && native <= 2) {
                 var opened = new RubyIO(io.Context, newStream, mode);
                 bool redirected;
                 try {
@@ -576,6 +589,11 @@ namespace IronRuby.Builtins {
                     opened.Close();
                 }
                 if (redirected) {
+                    Stream input = (native == 0) ? AdoptStandardInput() : null;
+                    if (input != null) {
+                        io.Context.SetStream(io.GetFileDescriptor(), input);
+                        io.SetStream(input);
+                    }
                     io.Mode = mode;
                     if (info.HasEncoding) {
                         io.SetEncodings(info.ExternalEncoding, info.InternalEncoding);

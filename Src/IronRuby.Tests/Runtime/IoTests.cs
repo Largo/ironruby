@@ -2137,5 +2137,43 @@ true
 true
 ");
         }
+
+        /// <summary>
+        /// STDIN.reopen points descriptor 0 at the new file, so a child reads it too, and reads
+        /// from it afresh after an earlier file reached its end (CRuby's
+        /// TestProcess#test_argv0_noarg, which runs a child with STDIN reopened).
+        /// </summary>
+        public void IO_ReopenStandardInput1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |d|
+  a = File.join(d, ""a"")
+  File.write(a, ""l1\nl2\n"")
+  b = File.join(d, ""b"")
+  File.write(b, ""m1\n"")
+  old = STDIN.dup
+  begin
+    STDIN.reopen(a)
+    p STDIN.gets
+    STDIN.reopen(File.open(b))
+    p STDIN.gets, STDIN.gets
+    STDIN.reopen(a)
+    p IO.popen(""cat"", &:read)
+  ensure
+    STDIN.reopen(old)
+    old.close
+  end
+end
+", @"
+""l1\n""
+""m1\n""
+nil
+""l1\nl2\n""
+");
+        }
     }
 }

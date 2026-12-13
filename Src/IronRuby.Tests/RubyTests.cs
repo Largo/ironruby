@@ -1214,6 +1214,7 @@ namespace IronRuby.Tests {
                 IO_ReadBufferLocked1,
                 Require_NonAsciiLoadErrorEncoding1,
                 Require_HomeInLoadPath1,
+                IO_ReopenStandardInput1,
                 Module_ConstGetPathConstMissing1,
                 Argf_SeekOpensNextFile1,
                 Argf_ReadAtEndBuffer1,
