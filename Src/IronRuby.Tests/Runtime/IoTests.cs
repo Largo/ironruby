@@ -1981,5 +1981,21 @@ true
 true
 ");
         }
+
+        /// <summary>
+        /// Signal.list's names are the interned frozen strings, the same objects on every call
+        /// (CRuby's TestSignal#test_signal_list_dedupe_keys).
+        /// </summary>
+        public void Signal_ListKeysInterned1() {
+            TestOutput(@"
+a = Signal.list.keys
+b = Signal.list.keys
+p a.zip(b).all? { |x, y| x.equal?(y) }
+p a.all?(&:frozen?)
+", @"
+true
+true
+");
+        }
     }
 }
