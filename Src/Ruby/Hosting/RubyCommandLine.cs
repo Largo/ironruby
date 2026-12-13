@@ -517,7 +517,7 @@ namespace IronRuby.Hosting {
                     // the handlers report their own failures
                 }
                 if (signal == SignalInterrupt) {
-                    Console.Write(Engine.GetService<ExceptionOperations>().FormatException(e), Style.Error);
+                    ReportError(Engine.GetService<ExceptionOperations>().FormatException(e));
                 }
                 RaiseSignal(signal);
                 return;
@@ -534,7 +534,29 @@ namespace IronRuby.Hosting {
             }
 
             // The report already ends in a newline; the base class adds another.
-            Console.Write(Engine.GetService<ExceptionOperations>().FormatException(e), Style.Error);
+            ReportError(Engine.GetService<ExceptionOperations>().FormatException(e));
+        }
+
+        /// <summary>
+        /// MRI's error_print writes the report with rb_write_error_str: to $stderr, so to the file
+        /// a STDERR.reopen pointed it at. The host's console writes to the standard error it
+        /// opened at startup - a copy of descriptor 2 that a reopen leaves where it was - so a
+        /// child told to `STDERR.reopen(STDOUT)` reported its error where its parent never saw
+        /// it. The console is still the way out when $stderr cannot take the report.
+        /// </summary>
+        private void ReportError(string/*!*/ report) {
+            var context = (RubyContext)Language;
+            var stderr = context.StandardErrorOutput;
+            if (stderr != null) {
+                try {
+                    Engine.Operations.InvokeMember(stderr, "write", MutableString.Create(report, RubyEncoding.UTF8));
+                    Flush(stderr);
+                    return;
+                } catch (Exception) {
+                    // a closed or broken $stderr: fall back to the console
+                }
+            }
+            Console.Write(report, Style.Error);
         }
 
         private const int SignalInterrupt = 2;
