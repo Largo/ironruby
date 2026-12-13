@@ -2688,7 +2688,12 @@ class << IO
     if command.is_a?(Array)
       # A command array of one string is that program, never a shell command line:
       # IO.popen(["echo bar"]) is Errno::ENOENT for a program named "echo bar".
-      command = [[command[0], command[0]]] if command.size == 1 && !command[0].is_a?(Array)
+      # An env hash at its front does not count: IO.popen([env, "echo bar"]) is the same.
+      head = (command.size > 1 && !command[0].is_a?(String) && !command[0].is_a?(Array) &&
+              command[0].respond_to?(:to_hash)) ? 1 : 0
+      if command.size == head + 1 && !command[head].is_a?(Array)
+        command = command[0, head] + [[command[head], command[head]]]
+      end
       spawn_args.concat(command)
     else
       spawn_args << command
@@ -9641,6 +9646,12 @@ module Process
       # MRI opens the files of the redirections in the parent before it forks
       # (rb_execarg_parent_start), so they exist even when there is no command to run.
       __spawn_open_failure__(actions)
+      # and its child changes directory before it looks for the command, so a missing
+      # :chdir directory is the error even when the command is missing too.
+      chdir = actions.find { |action| action[0] == SPAWN_CHDIR }
+      if chdir && !File.directory?(chdir[1])
+        raise (File.exist?(chdir[1]) ? Errno::ENOTDIR : Errno::ENOENT), chdir[1]
+      end
       raise
     end
     [file, argv, __spawn_env__(env, options[:unsetenv_others]), actions, pgroup, options]

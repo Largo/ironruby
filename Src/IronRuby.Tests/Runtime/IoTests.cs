@@ -2254,6 +2254,11 @@ Dir.mktmpdir do |d|
   rescue Errno::ENOENT => e
     p e.message.end_with?(""/notexist""), File.exist?(File.join(d, ""child.out""))
   end
+  begin
+    Process.spawn(""ir_no_such_command"", chdir: File.join(d, ""notexist""))
+  rescue Errno::ENOENT => e
+    p e.message.end_with?(""/notexist"")
+  end
 end
 class Array; def to_hash; raise ""Array#to_hash""; end; end
 class String; def to_hash; raise ""String#to_hash""; end; end
@@ -2261,12 +2266,15 @@ p system([""true"", ""true""], ""-e"", """")
 o = Object.new
 def o.to_hash; {""IR_SPAWN_TEST"" => ""x""}; end
 p IO.popen([o, ""sh"", ""-c"", ""echo $IR_SPAWN_TEST""], &:read)
+p((IO.popen([o, ""echo $IR_SPAWN_TEST""], &:read) rescue $!.class))
 ", @"
 ""errout""
 true
 true
 true
+true
 ""x\n""
+Errno::ENOENT
 ");
         }
 
