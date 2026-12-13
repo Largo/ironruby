@@ -247,10 +247,13 @@ c.append_as_bytes($value, 0x42, $value)
 p c
 begin; ""x"".freeze.append_as_bytes(1); rescue => e; p e.class; end
 begin; (+""x"").append_as_bytes(1, :a); rescue => e; p e; end
+class S < String; def replace(*) = raise(""replace""); end
+begin; S.new(""x"").append_as_bytes(:a); rescue => e; p e; end
 ", @"
 ""abcdefghijxxxxxAxxxxx""
 ""chilledwwwBwww""
 FrozenError
+#<TypeError: wrong argument type Symbol (expected String or Integer)>
 #<TypeError: wrong argument type Symbol (expected String or Integer)>
 ");
         }

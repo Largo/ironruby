@@ -3955,8 +3955,9 @@ class String
   # Integer contributes one byte, a String contributes its bytes as they are.
   # As MRI's rb_str_append_as_bytes, the receiver is checked first (frozen, or the chilled literal warning, whose
   # handler may change an argument), then every argument's type, and only then are the bytes read.
+  # The check is the private one, so that a subclass's #replace is not reached before the arguments are.
   def append_as_bytes(*objects)
-    replace(self)
+    __ir_require_unfrozen__
     objects.each do |o|
       unless ::Integer === o || ::String === o
         ::Kernel.raise(::TypeError, "wrong argument type #{o.class} (expected String or Integer)")
