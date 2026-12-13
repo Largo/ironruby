@@ -1830,6 +1830,10 @@ Errno::EPIPE
         /// O_NOFOLLOW refuses a symbolic link with ELOOP, as open(2) does (CRuby's TestIO#test_nofollow).
         /// </summary>
         public void File_OpenNoFollow1() {
+            // File::NOFOLLOW is not defined on Windows (as in CRuby, which has no O_NOFOLLOW there)
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
             TestOutput(@"
 require 'ruby4'
 require 'tmpdir'
