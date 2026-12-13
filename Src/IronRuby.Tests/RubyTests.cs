@@ -1211,6 +1211,7 @@ namespace IronRuby.Tests {
                 File_FnMatchIncompatibleEncoding1,
                 Signal_ListKeysInterned1,
                 IO_ReadpartialBuffered1,
+                IO_ReadBufferLocked1,
                 Module_ConstGetPathConstMissing1,
                 Argf_SeekOpensNextFile1,
                 Argf_ReadAtEndBuffer1,

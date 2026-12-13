@@ -2041,5 +2041,40 @@ false
 ""st""
 ");
         }
+
+        /// <summary>
+        /// The buffer given to #read, #readpartial or #sysread is locked while the read waits, so
+        /// another thread changing it gets MRI's RuntimeError (CRuby's TestIO#test_read_lock,
+        /// test_sysread_locktmp [ruby-dev:45297]).
+        /// </summary>
+        public void IO_ReadBufferLocked1() {
+            TestOutput(@"
+require 'ruby4'
+r, w = IO.pipe
+[[:read, 5], [:readpartial, 5], [:sysread, 5]].each do |m, n|
+  s = +""buf""
+  t = Thread.new { r.__send__(m, n, s) }
+  Thread.pass until t.stop?
+  begin
+    s.replace("""")
+  rescue RuntimeError => e
+    p e.message
+  end
+  w.write ""foobar""
+  p t.value, s
+  r.read_nonblock(100, exception: false)
+end
+", @"
+""can't modify string; temporarily locked""
+""fooba""
+""fooba""
+""can't modify string; temporarily locked""
+""fooba""
+""fooba""
+""can't modify string; temporarily locked""
+""fooba""
+""fooba""
+");
+        }
     }
 }

@@ -2241,11 +2241,22 @@ namespace IronRuby.Builtins {
                 given.RequireNotFrozen();
             }
             buffer = (given != null && bytes != 0) ? MutableString.CreateBinary() : PrepareReadBuffer(self, given);
-            int bytesRead = self.AppendBytes(buffer, fully ? Math.Min(bytes, ReadChunk) : bytes);
-            if (fully && bytesRead > 0) {
-                int more;
-                while (bytesRead < bytes && (more = self.AppendBytes(buffer, Math.Min(bytes - bytesRead, ReadChunk))) > 0) {
-                    bytesRead += more;
+            int bytesRead;
+            // MRI's io_fread reads into the buffer under rb_str_locktmp_ensure: while the read
+            // waits, another thread changing the buffer gets "can't modify string; temporarily
+            // locked" [ruby-dev:45297].
+            bool locked = LockReadBuffer(given, buffer);
+            try {
+                bytesRead = self.AppendBytes(buffer, fully ? Math.Min(bytes, ReadChunk) : bytes);
+                if (fully && bytesRead > 0) {
+                    int more;
+                    while (bytesRead < bytes && (more = self.AppendBytes(buffer, Math.Min(bytes - bytesRead, ReadChunk))) > 0) {
+                        bytesRead += more;
+                    }
+                }
+            } finally {
+                if (locked) {
+                    given.UnlockTemporarily();
                 }
             }
             if (given != null && !ReferenceEquals(given, buffer)) {
@@ -2255,6 +2266,19 @@ namespace IronRuby.Builtins {
                 buffer = given;
             }
             return (bytesRead == 0 && bytes != 0) ? null : buffer;
+        }
+
+        /// <summary>
+        /// Locks the caller's buffer for a read that goes into a buffer of its own (rb_str_locktmp).
+        /// A buffer that is already locked is one another thread is reading into, and changing it is
+        /// the RuntimeError of rb_str_modify.
+        /// </summary>
+        private static bool LockReadBuffer(MutableString given, MutableString/*!*/ buffer) {
+            if (given == null || ReferenceEquals(given, buffer)) {
+                return false;
+            }
+            given.LockTemporarily();
+            return true;
         }
 
         [RubyMethod("sysread")]
@@ -2294,6 +2318,25 @@ namespace IronRuby.Builtins {
         /// </summary>
         [RubyMethod("__read_available__", RubyMethodAttributes.PrivateInstance)]
         public static MutableString ReadAvailable(RubyIO/*!*/ self, [DefaultProtocol]int bytes) {
+            return ReadAvailableCore(self, bytes);
+        }
+
+        /// <summary>
+        /// The same, with the caller's buffer locked while the read waits, as MRI's io_getpartial
+        /// locks it (rb_str_locktmp_ensure); the Ruby side fills it afterwards.
+        /// </summary>
+        [RubyMethod("__read_available__", RubyMethodAttributes.PrivateInstance)]
+        public static MutableString ReadAvailable(RubyIO/*!*/ self, [DefaultProtocol]int bytes, [NotNull]MutableString/*!*/ outbuf) {
+            outbuf.RequireNotFrozen();
+            outbuf.LockTemporarily();
+            try {
+                return ReadAvailableCore(self, bytes);
+            } finally {
+                outbuf.UnlockTemporarily();
+            }
+        }
+
+        private static MutableString ReadAvailableCore(RubyIO/*!*/ self, int bytes) {
             self.RequireReadable();
             if (bytes < 0) {
                 throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("negative length " + bytes + " given"));

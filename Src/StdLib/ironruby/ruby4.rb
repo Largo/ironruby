@@ -12404,7 +12404,8 @@ class IO
       result = "".b
       return outbuf ? __fill_buffer__(outbuf, result) : result
     end
-    data = __read_available__(maxlen)
+    # The buffer is locked while the read waits (MRI's rb_str_locktmp_ensure), and filled after.
+    data = outbuf ? __read_available__(maxlen, outbuf) : __read_available__(maxlen)
     if data.nil? || data.empty?
       __fill_buffer__(outbuf, "".b) if outbuf
       ::Kernel.raise(::EOFError, "end of file reached")
