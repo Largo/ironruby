@@ -1615,6 +1615,136 @@ Errno::ENOENT: No such file or directory @ rb_sysopen - nope (2)
         }
 
         /// <summary>
+        /// The message of an error from opening a file or a directory names the path in the path's own encoding, as MRI's
+        /// rb_syserr_fail_path writes it ([ruby-dev:45279], CRuby's TestIO_M17N#test_error_nonascii and
+        /// TestDir_M17N#test_error_nonascii). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void File_OpenErrorPathEncoding1() {
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |d|
+  Dir.chdir(d) do
+    [""あ"".encode(""sjis""), ""ÿ"".encode(""iso-8859-1""), ""あ"".encode(""euc-jp""), ""あ""].each do |path|
+      [-> { File.open(path) }, -> { Dir.open(path) }, -> { open(path) }].each do |f|
+        f.call
+      rescue SystemCallError => e
+        p [e.class, e.message.encoding, e.message.b.end_with?(path.b)]
+      end
+    end
+  end
+end
+", @"
+[Errno::ENOENT, #<Encoding:Windows-31J>, true]
+[Errno::ENOENT, #<Encoding:Windows-31J>, true]
+[Errno::ENOENT, #<Encoding:Windows-31J>, true]
+[Errno::ENOENT, #<Encoding:ISO-8859-1>, true]
+[Errno::ENOENT, #<Encoding:ISO-8859-1>, true]
+[Errno::ENOENT, #<Encoding:ISO-8859-1>, true]
+[Errno::ENOENT, #<Encoding:EUC-JP>, true]
+[Errno::ENOENT, #<Encoding:EUC-JP>, true]
+[Errno::ENOENT, #<Encoding:EUC-JP>, true]
+[Errno::ENOENT, #<Encoding:UTF-8>, true]
+[Errno::ENOENT, #<Encoding:UTF-8>, true]
+[Errno::ENOENT, #<Encoding:UTF-8>, true]
+");
+        }
+
+        /// <summary>
+        /// A stream that converts what it reads hands its converter what MRI's transcoder would read at a time: a UTF-16 high
+        /// surrogate with the unit after it, a UTF-32 unit, a UTF-8 sequence with the byte that breaks it off. An invalid one fails
+        /// with MRI's error and readagain bytes, and what comes out as more than one character (invalid: :replace) is read a
+        /// character at a time. With only a newline decorator, a UTF-8 character cut short by the end of the stream is read a
+        /// byte at a time (CRuby's TestIO_M17N#test_getc_invalid3, #test_getc_newlineconv_invalid,
+        /// #test_read_utf16le_invalid_surrogate_split_across_reads). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void IO_GetcConvertedInvalid1() {
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+path = File.join(Dir.tmpdir, ""ir_getc_invalid_#{$$}"")
+read = ->(mode) do
+  a = []
+  File.open(path, mode) do |f|
+    loop do
+      c = f.getc rescue (a << [$!.error_bytes, $!.readagain_bytes]; next)
+      break unless c
+      a << c.b
+    end
+  end
+  p a
+end
+[[""UTF-16LE"", ""\x42\x30\x00\xd8\x46\x30\x00\xdc\x3d\xd8\x00\xde\x00\xd8""], [""UTF-16BE"", ""\x30\x42\xd8\x00\x30\x46\xd8\x3d\xde\x00\xd8""],
+ [""UTF-32LE"", ""\x42\x30\x00\x00\x00\xd8\x00\x00\x41\x00\x00""]].each do |enc, data|
+  File.binwrite(path, data)
+  read.(""rb:#{enc}:UTF-8"")
+end
+[""\xE3\x81"", ""\xE3\x81a""].each do |data|
+  File.binwrite(path, data)
+  [""rt:UTF-8"", ""r:UTF-8"", ""rt:UTF-8:EUC-JP""].each { |mode| read.(mode) }
+end
+File.binwrite(path, ""\x00\xD8\x41\x00\x42\x00\x0a\x00C\x00"")
+File.open(path, ""rb:UTF-16LE:UTF-8"") do |f|
+  begin; f.gets; rescue => e; p e, e.error_bytes, e.readagain_bytes; end
+  p f.gets, f.gets
+end
+File.binwrite(path, ""\xE3\x81ab"")
+File.open(path, ""r:UTF-8:EUC-JP"", invalid: :replace) { |f| p f.getc, f.getc, f.getc }
+File.binwrite(path, ""\x00\xD8\x46\x30\x41\x00"")
+File.open(path, ""rb:UTF-16LE:UTF-8"", invalid: :replace) { |f| p f.each_char.map(&:b) }
+File.delete(path)
+", @"
+[""\xE3\x81\x82"", [""\x00\xD8"", ""F0""], ""\xE3\x81\x86"", [""\x00\xDC"", nil], ""\xF0\x9F\x98\x80"", [""\x00\xD8"", nil]]
+[""\xE3\x81\x82"", [""\xD8\x00"", ""0""], ""\xE3\x81\x86"", ""\xF0\x9F\x98\x80"", [""\xD8"", nil]]
+[""\xE3\x81\x82"", [""\x00\xD8\x00\x00"", nil], [""A\x00\x00"", nil]]
+[""\xE3"", ""\x81""]
+[""\xE3\x81""]
+[[""\xE3\x81"", nil]]
+[""\xE3"", ""\x81"", ""a""]
+[""\xE3"", ""\x81"", ""a""]
+[[""\xE3\x81"", ""a""], ""a""]
+#<Encoding::InvalidByteSequenceError: ""\x00\xD8"" followed by ""A\x00"" on UTF-16LE>
+""\x00\xD8""
+""A\x00""
+""AB\n""
+""C""
+""?""
+""a""
+""b""
+[""\xEF\xBF\xBD"", ""\xE3\x81\x86"", ""A""]
+");
+        }
+
+        /// <summary>
+        /// A universal newline stream that reads a stateful encoding (ISO-2022-JP) turns its "\r\n" and "\r" into "\n" as any
+        /// other, where the decorator's String#gsub on the dummy encoding's text raised Encoding::CompatibilityError (CRuby's
+        /// TestIO_M17N#test_read_mode). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void IO_UniversalNewlineStatefulEncoding1() {
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+path = File.join(Dir.tmpdir, ""ir_iso2022jp_newline_#{$$}"")
+File.binwrite(path, ""a\rb\r\nc\n\e$B\x42\x22\e(B"")
+%w[rt:iso-2022-jp:euc-jp rb:iso-2022-jp:euc-jp rt:iso-2022-jp:utf-8].each do |m|
+  open(path, m) { |f| s = f.read; p [s.encoding, s.b] }
+end
+open(path, ""rt:iso-2022-jp:euc-jp"") { |f| p f.gets, f.gets, f.gets, f.gets }
+open(path, ""rt:iso-2022-jp:euc-jp"") { |f| a = []; while c = f.getc; a << c; end; p a }
+File.delete(path)
+", @"
+[#<Encoding:EUC-JP>, ""a\nb\nc\n\xC2\xA2""]
+[#<Encoding:EUC-JP>, ""a\rb\r\nc\n\xC2\xA2""]
+[#<Encoding:UTF-8>, ""a\nb\nc\n\xE8\x94\xB5""]
+""a\n""
+""b\n""
+""c\n""
+""\x{C2A2}""
+[""a"", ""\n"", ""b"", ""\n"", ""c"", ""\n"", ""\x{C2A2}""]
+");
+        }
+
+        /// <summary>
         /// An escaped character in a bracket expression is that character: "[a\-c]" is 'a', '-' and 'c', not the range
         /// a-c, and an escaped '!' does not negate (CRuby's TestFnmatch#test_escape).
         /// </summary>
@@ -1957,6 +2087,119 @@ puts log.lines.map { |l| l.sub(/\A.*?warning: /, """") }
 ", @"
 ""hey\nthere\n""
 """".write is outdated interface which accepts just one argument
+");
+        }
+
+        /// <summary>
+        /// STDIN reopened onto a descriptor opened "r+" can be written to, as dup2(2) makes it in MRI; it kept the console
+        /// stream that only reads and raised Errno::EBADF (CRuby's TestIO_M17N#test_stdin_external_encoding_with_reopen).
+        /// Reopened again onto another file it reads that file from its start, not from where the first one's stream was.
+        /// Expected output is CRuby 4.0's.
+        /// </summary>
+        public void IO_ReopenStdinReadWrite1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+path = File.join(Dir.tmpdir, ""ir_stdin_reopen_#{$$}"")
+saved = STDIN.dup
+f = File.open(path, ""w+"")
+STDIN.reopen(IO.new(f.fileno, ""r+"", autoclose: false))
+STDIN.write ""あ""
+STDIN.flush
+File.write(path + ""b"", ""hello"")
+g = File.open(path + ""b"")
+STDIN.reopen(g)
+p STDIN.read
+STDIN.reopen(saved)
+g.close
+f.rewind
+p f.read.b
+f.close
+File.delete(path, path + ""b"")
+", @"
+""hello""
+""\xE3\x81\x82""
+");
+        }
+
+        /// <summary>
+        /// Off Windows a file name is bytes, which MRI tags with the filesystem encoding (the default external one, BINARY
+        /// included) without converting them, and takes as they are whatever the encoding of the string naming a file
+        /// (CRuby's TestDir_M17N#test_filename_utf8_raw_jp_name and #test_filename_as_bytes_extutf8). Expected output is
+        /// CRuby 4.0's.
+        /// </summary>
+        public void Dir_RawFileNameBytes1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |dir|
+  File.write(File.join(dir, ""\u00a1""), """")
+  verbose, $VERBOSE = $VERBOSE, nil
+  saved = Encoding.default_external
+  begin
+    %w[ASCII-8BIT EUC-JP ISO-8859-1].each do |e|
+      Encoding.default_external = e
+      names = Dir.children(dir)
+      p [e, names.map(&:b), names.map(&:encoding), Encoding.find(""filesystem"")]
+      p File.exist?(File.join(dir, ""\xC2\xA1"".dup.force_encoding(e)))
+    end
+  ensure
+    Encoding.default_external = saved
+    $VERBOSE = verbose
+  end
+  p File.exist?(File.join(dir, ""\xC2\xA1"".dup.force_encoding(""euc-jp"")))
+end
+", @"
+[""ASCII-8BIT"", [""\xC2\xA1""], [#<Encoding:BINARY (ASCII-8BIT)>], #<Encoding:BINARY (ASCII-8BIT)>]
+true
+[""EUC-JP"", [""\xC2\xA1""], [#<Encoding:EUC-JP>], #<Encoding:EUC-JP>]
+true
+[""ISO-8859-1"", [""\xC2\xA1""], [#<Encoding:ISO-8859-1>], #<Encoding:ISO-8859-1>]
+true
+true
+");
+        }
+
+        /// <summary>
+        /// A backtrace frame names its file as the path layer hands the name out (RubyContext.EncodePath): under a BINARY
+        /// default external encoding a file named "\u3042.rb" is its UTF-8 bytes, where converting the name to BINARY had no
+        /// character for U+3042 and caller, __dir__ and the backtrace of an error raised there failed. Expected output is
+        /// CRuby 4.0's.
+        /// </summary>
+        public void Dir_RawFileNameFrames1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |dir|
+  $dir = File.realpath(dir)
+  File.write(File.join($dir, ""\u3042.rb""), <<~'RUBY')
+    $r = [caller(0, 1)[0].b.include?(""\u3042.rb"".b), __dir__ == $dir, (raise 'x' rescue $!.backtrace[0].b.include?(""\u3042.rb"".b))]
+  RUBY
+  verbose, $VERBOSE = $VERBOSE, nil
+  saved = Encoding.default_external
+  begin
+    %w[ASCII-8BIT ISO-8859-1].each do |e|
+      Encoding.default_external = e
+      load File.join($dir, ""\u3042.rb"")
+      p $r
+    end
+  ensure
+    Encoding.default_external = saved
+    $VERBOSE = verbose
+  end
+end
+", @"
+[true, true, true]
+[true, true, true]
 ");
         }
     }

@@ -1501,7 +1501,7 @@ namespace IronRuby.Runtime {
                 }
 
                 // Publish the contents of the file, keyed by the file name
-                MutableString path = MutableString.Create(file.Document.FileName, _context.GetPathEncoding());
+                MutableString path = RubyContext.CreatePathString(file.Document.FileName, _context.GetPathEncoding());
                 scriptLines[path] = lines;
             }
         }

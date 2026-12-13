@@ -3816,6 +3816,41 @@ namespace IronRuby.Runtime {
             return result;
         }
 
+        /// <summary>
+        /// MRI's `once' instruction, which an interpolated /.../o compiles to: the first evaluation runs
+        /// the interpolations and builds the regexp, every later one answers it without running them,
+        /// and a thread that arrives while another is still building it waits for that one's regexp.
+        /// Answers the regexp built already, or null with the box locked: the caller builds it and
+        /// hands it to <see cref="ExitRegexOnce"/>, which it calls whether or not the build succeeds.
+        /// </summary>
+        [Emitted]
+        public static RubyRegex EnterRegexOnce(StrongBox<RubyRegex>/*!*/ box) {
+            var result = Volatile.Read(ref box.Value);
+            if (result != null) {
+                return result;
+            }
+            Monitor.Enter(box);
+            result = box.Value;
+            if (result != null) {
+                Monitor.Exit(box);
+            }
+            return result;
+        }
+
+        [Emitted]
+        public static RubyRegex/*!*/ SetRegexOnce(StrongBox<RubyRegex>/*!*/ box, RubyRegex/*!*/ regex) {
+            Volatile.Write(ref box.Value, regex);
+            return regex;
+        }
+
+        [Emitted]
+        public static void ExitRegexOnce(StrongBox<RubyRegex>/*!*/ box) {
+            // a fiber that the interpolation switched away from may finish on another thread
+            if (Monitor.IsEntered(box)) {
+                Monitor.Exit(box);
+            }
+        }
+
         // A literal without substitutions is built once and cached in its site's box, so every
         // later evaluation only reads the box. The construction is split off: the delegate it
         // makes captures the parameters, and a closure over parameters is allocated on entry to
@@ -3843,6 +3878,12 @@ namespace IronRuby.Runtime {
         [Emitted]
         public static RubyRegex/*!*/ CreateRegexM(MutableString str1, RubyEncoding/*!*/ encoding, RubyRegexOptions options, StrongBox<RubyRegex> regexpCache,
             RubyContext/*!*/ context) {
+            // MRI's /#{x}/ starts from an empty literal fragment, as /a#{x}/ starts from "a", and in a
+            // US-ASCII file an ASCII fragment of a regexp is BINARY (reg_fragment_setenc): that is
+            // what makes /#{'\xc2\xa1'}/ there a fixed BINARY regexp, as /a#{'\xc2\xa1'}/ is.
+            if (encoding == RubyEncoding.Ascii && (options & RubyRegexOptions.EncodingMask) == 0) {
+                return CreateRegexLM(String.Empty, str1, RubyEncoding.Binary, options, regexpCache, context);
+            }
             Func<RubyRegex> createRegex = delegate { var fixedEncoding = DynamicRegexEncoding(options, str1); return new RubyRegex(InDynamicRegexEncoding(CreateMutableStringM(str1, encoding), options, fixedEncoding, str1), options); };
             return CreateRegexWorker(options, regexpCache, false, createRegex, context);
         }

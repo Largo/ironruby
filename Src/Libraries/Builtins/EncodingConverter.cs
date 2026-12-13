@@ -1164,7 +1164,20 @@ namespace IronRuby.Builtins {
             }
 
             private byte[]/*!*/ EncodeCodepoint(char[]/*!*/ chars, int index, int size) {
-                var buffer = new byte[16 + EncodeStageDestination.MaxBytesPerChar * (size + 4)];
+                RubyEncoding destination = EncodeStageDestination;
+                if (chars[index] > 0x7f && destination.CodePage == 50220 && destination.Name == "ISO-2022-JP") {
+                    // MRI writes ISO-2022-JP by way of EUC-JP: U+00A2 is its 0x2171, where .NET's
+                    // table has U+FFE0 for that pair, and what EUC-JP has no JIS X 0208 pair for is
+                    // undefined (as String#encode does it, MutableStringOps.Iso2022JPCharacter).
+                    string jis = MutableStringOps.Iso2022JPCharacter(new string(chars, index, size), destination);
+                    if (jis == null) {
+                        throw new EncoderFallbackException();
+                    }
+                    chars = jis.ToCharArray();
+                    index = 0;
+                    size = chars.Length;
+                }
+                var buffer = new byte[16 + destination.MaxBytesPerChar * (size + 4)];
                 int charsUsed, bytesUsed;
                 bool completed;
                 _encoder.Convert(chars, index, size, buffer, 0, buffer.Length, false, out charsUsed, out bytesUsed, out completed);

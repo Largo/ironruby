@@ -12110,6 +12110,12 @@ class IO
     newline = options[:newline]
     # UTF-16 and UTF-32 text spells the newlines in its own code units
     enc = text.encoding
+    if enc.dummy?
+      # A stateful encoding (ISO-2022-JP) writes its newlines as the ASCII bytes, which no
+      # character of a shifted run contains; MRI decorates the text decoded to its ASCII
+      # compatible encoding, and the dummy one has no String#gsub of its own.
+      return __decorate_newlines__(text.b, options, reading).force_encoding(enc)
+    end
     if enc.ascii_compatible? || enc.dummy?
       cr, lf, crlf = "\r", "\n", "\r\n"
     else

@@ -15746,5 +15746,30 @@ TypeError: can't convert Object to Integer (Object#to_int gives FalseClass)
 TypeError: can't convert Object to Integer (Object#to_int gives FalseClass)
 ");
         }
+
+        /// <summary>
+        /// Encoding::Converter writes ISO-2022-JP by way of EUC-JP, as MRI's converter does: U+00A2 is the JIS X 0208 pair
+        /// 0x2171, where .NET's table has U+FFE0 for it, and U+FFE0 is undefined. IO#print to a "w:iso-2022-jp" stream
+        /// goes through it (CRuby's TestIO_M17N#test_write_mode). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Encoding_ConverterIso2022JP1() {
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+ec = Encoding::Converter.new(""UTF-8"", ""ISO-2022-JP"")
+p ec.convert(""a¢あb"").b, ec.finish.b
+ec = Encoding::Converter.new(""UTF-8"", ""ISO-2022-JP"")
+p ec.primitive_convert(""￠"", +"""")
+path = File.join(Dir.tmpdir, ""ir_iso2022jp_write_#{$$}"")
+open(path, ""w:iso-2022-jp"") { |f| f.print ""¢""; f.print ""\xa1\xf1"".dup.force_encoding(""euc-jp"") }
+p File.binread(path)
+File.delete(path)
+", @"
+""a\e$B!q$\""\e(Bb""
+""""
+:undefined_conversion
+""\e$B!q!q\e(B""
+");
+        }
     }
 }

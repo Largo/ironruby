@@ -1533,6 +1533,65 @@ character class has duplicated range: /[aa]/
         }
 
         /// <summary>
+        /// An interpolated /.../o runs its interpolations once, as MRI's `once' instruction does, and a thread that reaches it while
+        /// another is still running them waits for that one's regexp (CRuby's TestRegexp#test_once_multithread). An interpolation
+        /// that raises leaves it to be tried again. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_OnceInterpolation1() {
+            TestOutput(@"
+require 'ruby4'
+3.times { /#{p 1}/o }
+def f(x) = /#{x}/o
+p f(1), f(2)
+2.times { begin; /#{raise ""x""}/o; rescue => e; p e; end }
+eval(%q{2.times { /#{p 2}/o }})
+m = Thread::Mutex.new
+pr = proc { |i| /#{m.unlock; sleep 0.2; i}/o }
+ary = []
+n = 0
+th1 = Thread.new { m.lock; ary << pr.call(n += 1) }
+th2 = Thread.new { m.lock; ary << pr.call(n += 1) }
+th1.join; th2.join
+p ary
+", @"
+1
+/1/
+/1/
+#<RuntimeError: x>
+#<RuntimeError: x>
+2
+[/1/, /1/]
+");
+        }
+
+        /// <summary>
+        /// /#{x}/ starts from an empty literal fragment as /a#{x}/ starts from ""a"", and in a US-ASCII file an ASCII fragment of a
+        /// regexp is BINARY (MRI's reg_fragment_setenc), so a byte escape interpolated alone fixes the regexp to BINARY there too
+        /// (CRuby's TestM17N#test_regexp_ascii). Expected output is CRuby 4.0's.
+        /// </summary>
+        public void Regex_SingleInterpolationUsAsciiSource1() {
+            TestOutput(@"
+$u = ""\u3042""
+eval(<<'RUBY')
+# coding: US-ASCII
+s = '\xc2\xa1'
+x = 'z'
+[/#{s}/, /a#{s}/, /#{s}a/, /#{x}/, /#{$u}/, /#{s}/n].each { |r| p [r.encoding, r.fixed_encoding?] }
+RUBY
+s = '\xc2\xa1'
+p [/#{s}/.encoding, /#{s}/.fixed_encoding?]
+", @"
+[#<Encoding:BINARY (ASCII-8BIT)>, true]
+[#<Encoding:BINARY (ASCII-8BIT)>, true]
+[#<Encoding:US-ASCII>, false]
+[#<Encoding:US-ASCII>, false]
+[#<Encoding:UTF-8>, true]
+[#<Encoding:BINARY (ASCII-8BIT)>, true]
+[#<Encoding:UTF-8>, true]
+");
+        }
+
+        /// <summary>
         /// In extended mode Onigmo skips white space before it reads the next token, so a space is nothing: not an atom of a group's
         /// body ((?:a* )+ warns of its redundant nested '*' as (?:a*)+ does) and no end of the entity a quantifier after it applies to
         /// (a* * is a**, which .NET refused as a nested quantifier). Without /x the space is a character. Expected output is CRuby 4.0's.
@@ -2568,6 +2627,59 @@ p((""ok"".scrub(BasicObject.new) { ""?"" } rescue $!), (""ok"".scrub(n) { ""?"" 
 ""a*b""
 #<ArgumentError: both of block and replacement given>
 #<ArgumentError: both of block and replacement given>
+");
+        }
+
+        /// <summary>
+        /// Regexp.linear_time? answers as MRI's onig_check_linear_time does: a capture group inside a look-ahead or an
+        /// atomic group, a subexpression call, a conditional and the absent operator are not linear, besides back
+        /// references; a capture inside a look-behind is (CRuby's TestRegexp#test_linear_time_p). Expected output is
+        /// CRuby 4.0's.
+        /// </summary>
+        public void Regex_LinearTime1() {
+            TestOutput(@"
+p %w[a (a)\1 (?=(a)) (?!(a)) (?=a) (?<=(a)) (?>(a)) (?~a) (?<x>a)\g<x> (?=(?:a)) (a)(?(1)a|b) (?=(?<x>a)) [(]a (?=[(]a) (?=\(a) (?>a(?:b))(c)].map { |s| Regexp.linear_time?(s) }
+p Regexp.linear_time?(/(?=(a))/), Regexp.linear_time?(/(?<=(a))/)
+p %w[(a)*+ (a)?+ (a)++ (?:(a))*+ (?:(a)b)?+ (?<x>a)*+ (a)*+? (a)*? (a){2}+ (?:a|b)++ (?:a)*+(b) a*+].map { |s| Regexp.linear_time?(s) }
+Regexp.linear_time?(Regexp.allocate) rescue p $!
+", @"
+[true, false, false, false, true, true, false, false, false, true, false, false, true, true, true, true]
+false
+true
+[false, false, false, false, false, false, false, true, true, true, true, true]
+#<TypeError: uninitialized Regexp>
+");
+        }
+
+        /// <summary>
+        /// \X follows more of UAX #29, as Onigmo's: ZWJ extends any character (GB9) but joins the next one only after an
+        /// extended pictographic one (GB11), a control character takes no extending marks (GB4, GB5), and a prepended
+        /// concatenation mark joins what follows it (GB9b) (CRuby's TestRegexp#test_cclass_X). Expected output is CRuby
+        /// 4.0's.
+        /// </summary>
+        public void Regex_GraphemeCluster2() {
+            TestOutput(@"
+[""\u{20 200d}"", ""\u{600 600}"", ""\u{600 20}"", ""\u{261d 1F3FB}"", ""\u{20 324}"", ""\u{a 324}"", ""\u{d 324}"",
+ ""\u{1F477 1F3FF 200D 2640 FE0F}"", ""\u{1F468 200D 1F393}"", ""\u{1f469 200d 2764 fe0f 200d 1f469}"", ""a\u{200d}b"",
+ ""\u{1F1EF 1F1F5 1F1FA}"", ""\u0600\n"", ""\r\n\u0301""].each { |s| p s.scan(/\X/).map(&:dump) }
+p [""\u{1F600 200D}"", ""\u{1F600 200D 1F3FB}"", ""\u{1F600 200D 301 1F600}"", ""\u{1F600 301 200D 1F600}"", ""\u{AD 301}"", ""\u{200B 301}"",
+   ""\u{FEFF 301}"", ""\u{202A 301}"", ""\u{600 AD}"", ""\u{600 200B}"", ""a\u{200D 200D}""].map { |s| s.scan(/\X/).size }
+", @"
+[""\"" \\u200D\""""]
+[""\""\\u0600\\u0600\""""]
+[""\""\\u0600 \""""]
+[""\""\\u261D\\u{1F3FB}\""""]
+[""\"" \\u0324\""""]
+[""\""\\n\"""", ""\""\\u0324\""""]
+[""\""\\r\"""", ""\""\\u0324\""""]
+[""\""\\u{1F477}\\u{1F3FF}\\u200D\\u2640\\uFE0F\""""]
+[""\""\\u{1F468}\\u200D\\u{1F393}\""""]
+[""\""\\u{1F469}\\u200D\\u2764\\uFE0F\\u200D\\u{1F469}\""""]
+[""\""a\\u200D\"""", ""\""b\""""]
+[""\""\\u{1F1EF}\\u{1F1F5}\"""", ""\""\\u{1F1FA}\""""]
+[""\""\\u0600\"""", ""\""\\n\""""]
+[""\""\\r\\n\"""", ""\""\\u0301\""""]
+[1, 1, 2, 1, 2, 2, 2, 2, 2, 2, 1]
 ");
         }
     }
