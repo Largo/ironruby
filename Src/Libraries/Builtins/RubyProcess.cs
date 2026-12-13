@@ -628,6 +628,10 @@ namespace IronRuby.Builtins {
         [RubyMethod("setproctitle", RubyMethodAttributes.PublicSingleton)]
         public static MutableString/*!*/ SetProcessTitle(RubyContext/*!*/ context, RubyModule/*!*/ self,
             [DefaultProtocol, NotNull]MutableString/*!*/ title) {
+            // MRI takes the title with StringValueCStr.
+            if (title.IndexOf('\0') >= 0) {
+                throw RubyExceptions.CreateArgumentError("string contains null byte");
+            }
             context.SetNativeProcessTitle(title);
             return title;
         }

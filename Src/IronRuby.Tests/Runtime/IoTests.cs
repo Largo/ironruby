@@ -2317,5 +2317,19 @@ false
 true
 ");
         }
+
+        /// <summary>
+        /// Process.setproctitle takes a C string, as MRI's StringValueCStr does (CRuby's
+        /// TestRubyOptions#test_setproctitle).
+        /// </summary>
+        public void Process_SetProcTitleNullByte1() {
+            TestOutput(@"
+p((Process.setproctitle(""hello\0"") rescue $!))
+p Process.setproctitle(""ok"")
+", @"
+#<ArgumentError: string contains null byte>
+""ok""
+");
+        }
     }
 }

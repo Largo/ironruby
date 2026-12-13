@@ -1221,6 +1221,7 @@ namespace IronRuby.Tests {
                 Process_SpawnUidGid1,
                 IO_ReopenStandardInput1,
                 Process_SpawnStandardBlocking1,
+                Process_SetProcTitleNullByte1,
                 Module_ConstGetPathConstMissing1,
                 Argf_SeekOpensNextFile1,
                 Argf_ReadAtEndBuffer1,
