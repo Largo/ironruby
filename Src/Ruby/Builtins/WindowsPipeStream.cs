@@ -256,6 +256,13 @@ namespace IronRuby.Builtins {
         /// reader takes the bytes, however long that is.
         /// </summary>
         public override void Write(ReadOnlySpan<byte> buffer) {
+            WriteAll(buffer, true);
+        }
+
+        // throughBuffer: a write MRI puts through its write buffer, which a later flush (or the close
+        // that does one) reports a gone reader for. MRI's syswrite is a write(2) around that buffer,
+        // so WriteOnce passes false and leaves Flush with nothing to report.
+        private void WriteAll(ReadOnlySpan<byte> buffer, bool throughBuffer) {
             // Held for the whole write, so that a non-blocking write cannot measure room this one
             // is about to take (see WriteNonBlocking).
             lock (_writeLock) {
@@ -280,9 +287,7 @@ namespace IronRuby.Builtins {
                         }
                     }
                     int written = WriteFileOnce(buffer.Slice(0, chunk), true);
-                    if (written > 0) {
-                        // Only here, not in WriteOnce: MRI's syswrite and write_nonblock go around
-                        // its write buffer, so a later flush has nothing to report a gone reader for.
+                    if (written > 0 && throughBuffer) {
                         _wroteSinceFlush = true;
                     }
                     buffer = buffer.Slice(written);
@@ -322,7 +327,7 @@ namespace IronRuby.Builtins {
         /// #nonblock=) and calls WriteNonBlocking itself when it is set.
         /// </summary>
         public int WriteOnce(byte[]/*!*/ buffer, int offset, int count) {
-            Write(buffer, offset, count);
+            WriteAll(new ReadOnlySpan<byte>(buffer, offset, count), false);
             return count;
         }
 
