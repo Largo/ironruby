@@ -2502,6 +2502,23 @@ Dir.mktmpdir do |d|
     p e.message.end_with?(""/notexist"")
   end
 end
+Dir.mktmpdir do |d|
+  log = File.join(d, ""log"")
+  Process.wait spawn(""sh"", ""-c"", ""printf o; printf e >&2"", [:out, :err] => [:child, 3], 3 => [log, ""w""])
+  p File.read(log)
+  [{[:out, :err] => [:child, 2]}, {[:out, :err] => [:child, 1]}].each do |opts|
+    begin
+      spawn(""true"", opts)
+    rescue ArgumentError => e
+      p e.message
+    end
+  end
+  begin
+    exec(""true"", chdir: log)
+  rescue SystemCallError => e
+    p e.class
+  end
+end
 class Array; def to_hash; raise ""Array#to_hash""; end; end
 class String; def to_hash; raise ""String#to_hash""; end; end
 p system([""true"", ""true""], ""-e"", """")
@@ -2514,6 +2531,10 @@ p((IO.popen([o, ""echo $IR_SPAWN_TEST""], &:read) rescue $!.class))
 true
 true
 true
+""oe""
+""cyclic child fd redirection from 2""
+""cyclic child fd redirection from 1""
+Errno::ENOTDIR
 true
 ""x\n""
 Errno::ENOENT
@@ -2549,6 +2570,29 @@ true
         }
 
         /// <summary>
+        /// CRuby on Windows is built without setuid and setgid, and refuses :uid and :gid whatever
+        /// they name (rb_execarg_addopt), rather than start the child as this process.
+        /// </summary>
+        public void Process_SpawnUidGidWindows1() {
+            if (Environment.OSVersion.Platform != PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+[{uid: 0}, {gid: Process.gid}].each do |opts|
+  begin
+    system(""cmd"", ""/c"", ""exit"", opts)
+  rescue NotImplementedError => e
+    p e.message
+  end
+end
+", @"
+""uid option is unimplemented on this machine""
+""gid option is unimplemented on this machine""
+");
+        }
+
+        /// <summary>
         /// A spawned child's standard streams are made blocking, and the flag belongs to the open
         /// file the parent's end shares, so a pipe end given to a child as its STDOUT is blocking
         /// afterwards (MRI's run_exec_dup2; CRuby's TestIO#test_nonblock of a child).
@@ -2579,9 +2623,11 @@ true
         public void Process_SetProcTitleNullByte1() {
             TestOutput(@"
 p((Process.setproctitle(""hello\0"") rescue $!))
+p((Process.setproctitle(""a\0"".encode(""UTF-16LE"")) rescue $!))
 p Process.setproctitle(""ok"")
 ", @"
 #<ArgumentError: string contains null byte>
+#<ArgumentError: string contains null char>
 ""ok""
 ");
         }
@@ -2618,6 +2664,109 @@ File.delete(path, path + ""b"")
 ", @"
 ""hello""
 ""\xE3\x81\x82""
+");
+        }
+
+        /// <summary>
+        /// #reopen onto a #dup of the same file that was seeked elsewhere reads from where the dup was: asking this IO's
+        /// own stream for its handle, which seeks the shared offset back to where that stream was, came after the source's
+        /// offset had been put right, and the reopened IO read from the start. STDIN's stream of descriptor 0 the same.
+        /// Expected output is CRuby 4.0's.
+        /// </summary>
+        public void IO_ReopenSeekedDup1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |tmp|
+  path = File.join(tmp, ""f"")
+  File.write(path, ""abcdef"")
+  f = File.open(path, ""r+"")
+  g = f.dup
+  g.seek(3)
+  f.reopen(g)
+  p f.read(1)
+  saved = STDIN.dup
+  h = File.open(path, ""r+"")
+  STDIN.reopen(h)
+  d = STDIN.dup
+  d.seek(2)
+  STDIN.reopen(d)
+  p STDIN.read(1)
+  STDIN.reopen(saved)
+  [f, g, h, d].each(&:close)
+end
+", @"
+""d""
+""c""
+");
+        }
+
+        /// <summary>
+        /// Read-ahead that a pipe or socket cannot give back is kept to be read after a #write or a #flush, as MRI keeps
+        /// it for an FMODE_DUPLEX stream: a socket's #getbyte, which fills the buffer, and then a #write raised, seeking.
+        /// A pipe that is not duplex loses it at its first #flush, and keeps it after that (MRI's io_unread). Expected
+        /// output is CRuby 4.0's.
+        /// </summary>
+        public void IO_UnseekableReadAheadKept1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+require 'socket'
+r, w = IO.pipe
+w.write ""abc""; w.flush
+p r.getc
+r.ungetc ""x""
+r.flush
+p((r.read_nonblock(10) rescue $!.class))
+w.write ""def""; w.flush
+p r.getc
+r.flush
+p r.read_nonblock(10)
+a, b = UNIXSocket.pair
+a.write ""ab""
+p b.getbyte
+b.flush
+p b.read_nonblock(10)
+a.write ""cd""
+p b.getbyte
+b.write ""x""
+p a.readpartial(10)
+p b.getbyte
+", @"
+""a""
+IO::EAGAINWaitReadable
+""d""
+""ef""
+97
+""b""
+99
+""x""
+100
+");
+        }
+
+        /// <summary>
+        /// io/nonblock answers a standard stream from the kernel's O_NONBLOCK, and #nonblock= set only a remembered value
+        /// for one, so STDOUT.nonblock = true was followed by a false #nonblock?. Expected output is CRuby 4.0's.
+        /// </summary>
+        public void IO_NonblockStandardStream1() {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+                return;
+            }
+            TestOutput(@"
+require 'ruby4'
+require 'io/nonblock'
+before = STDERR.nonblock?
+STDERR.nonblock(true) { STDOUT.puts STDERR.nonblock? }
+p STDERR.nonblock? == before
+", @"
+true
+true
 ");
         }
 

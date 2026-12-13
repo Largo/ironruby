@@ -661,6 +661,45 @@ end
         }
 
         /// <summary>
+        /// A #require of main's that returns without waiting while another thread's require of the
+        /// autoloaded file is still running it: the autoload that thread took over was removed as one
+        /// that defined nothing, and the constant it then assigned was lost. Expected output is
+        /// CRuby 4.0's.
+        /// </summary>
+        public void Autoload_RequireTakenOver1() {
+            TestOutput(@"
+require 'ruby4'
+require 'tmpdir'
+Dir.mktmpdir do |tmp|
+  path = File.join(tmp, ""ir_autoload_taken_over.rb"")
+  File.write(path, ""IrTakenOver = 42\n$q1 << :defined\n$q2.pop\n"")
+  $q1 = Queue.new
+  $q2 = Queue.new
+  $returned = false
+  autoload :IrTakenOver, path
+  main = self
+  def main.require(p)
+    $b = Thread.new { Kernel.require p }
+    $q1.pop
+    $returned = true
+    false
+  end
+  a = Thread.new { begin; IrTakenOver; rescue NameError => e; e.class; end }
+  Thread.pass until ($returned && a.status == ""sleep"") || !a.alive?
+  $q2 << :go
+  p a.value
+  $b.join
+  p IrTakenOver, Object.const_defined?(:IrTakenOver)
+  main.singleton_class.send(:remove_method, :require)
+end
+", @"
+42
+42
+true
+");
+        }
+
+        /// <summary>
         /// A file reached through a symlink and through its own path is loaded once: MRI compares
         /// the realpaths of the features too (CRuby's TestRequire#test_relative_symlink_realpath
         /// [Bug #17885]).

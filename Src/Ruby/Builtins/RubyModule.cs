@@ -2290,9 +2290,20 @@ namespace IronRuby.Builtins {
                     _context.LeaveAutoload();
                 }
 
+                // Another thread's require of the file took the load over (BeginAutoloadsOf) and is
+                // still running it - a #require of main's that returned without waiting for it lets
+                // this thread get here first. What that thread assigns is published when it ends,
+                // into this very autoload, so removing it would lose the constant: wait for it.
+                ConstantStorage current;
+                if (autoloaded.IsLoading) {
+                    using (Context.ClassHierarchyUnlocker()) {
+                        autoloaded.WaitForLoad();
+                    }
+                    continue;
+                }
+
                 // The file is expected to have assigned the constant. If it did not, the pending
                 // autoload goes away and the constant is simply undefined.
-                ConstantStorage current;
                 if (owner.TryGetConstantNoAutoloadCheck(name, out current) && ReferenceEquals(current.Value, autoloaded)) {
                     object removed;
                     owner.TryRemoveConstantNoLock(name, out removed);

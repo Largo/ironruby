@@ -59,6 +59,10 @@ namespace IronRuby.Builtins {
         // Whether the stream was read since the last seek or write (HasReadAheadInMri).
         private bool _readSinceSeek;
 
+        // Whether a stream that cannot seek has had its read-ahead discarded once (FlushRead):
+        // MRI marks it FMODE_DUPLEX then, and keeps what it reads ahead from that point on.
+        private bool _keepsReadAhead;
+
         // IO#timeout: the IO whose timeout bounds a read or a write that has to wait for the
         // underlying stream; null when it has none.
         private RubyIO _timeoutOwner;
@@ -284,6 +288,20 @@ namespace IronRuby.Builtins {
         }
 
         private void FlushRead() {
+            // A pipe, socket or terminal cannot give its read-ahead back. MRI keeps it, to be read
+            // after the write or the flush, for a stream it marks FMODE_DUPLEX - a socket, a popen
+            // pipe that reads and writes - and for any other once an lseek of it has failed with
+            // ESPIPE; that first failure discards it (io_unread). Seeking failed here, so a
+            // socket's #getbyte, which fills the buffer, followed by a #write raised.
+            if (_bufferCount > 0 && !StreamCanSeek) {
+                if (_keepsReadAhead || _stream.CanRead && _stream.CanWrite) {
+                    return;
+                }
+                _keepsReadAhead = true;
+                _bufferStart = _bufferCount = _pushedBackCount = 0;
+                return;
+            }
+
             // Unwind cached data. Seek already reckons "current" from the position reads have
             // reached rather than from the one the underlying stream is at, so this asks to stay
             // where it is - subtracting the read-ahead here would take it off twice.
