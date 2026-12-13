@@ -261,6 +261,7 @@ namespace IronRuby.Builtins {
         [RubyMethod("initialize_copy", RubyMethodAttributes.PrivateInstance)]
         public static RubyIO/*!*/ InitializeCopy(RubyIO/*!*/ self, [NotNull]RubyIO/*!*/ source) {
             Stream stream = source.GetStream();
+            SetSignalOnEpipe(self, SignalsOnEpipe(source));
             // MRI's rb_io_init_copy flushes the original first: what it buffered is written
             // before anything the copy writes.
             if (source.Mode.CanWrite()) {
@@ -382,8 +383,14 @@ namespace IronRuby.Builtins {
             // from Ruby, so a redirected STDOUT went on reaching the terminal for every child
             // process - and this IO kept working through the other one's stream, which broke
             // as soon as that one was closed.
+            // io_reopen copies fptr->mode, and FMODE_SIGNAL_ON_EPIPE with it: STDOUT reopened onto a
+            // pipe raises Errno::EPIPE when its reader is gone, as the pipe's IO does (test_pipe's
+            // test_stdout_epipe), and onto STDERR goes on dying of SIGPIPE.
+            bool signalOnEpipe = SignalsOnEpipe(source);
+
             Stream redirected;
             if (RubyIO.TryRedirectDescriptor(self, source, out redirected)) {
+                SetSignalOnEpipe(self, signalOnEpipe);
                 self.Mode = source.Mode;
                 // io_reopen copies fptr->mode, FMODE_SYNC with it: STDOUT reopened onto STDERR
                 // writes through as STDERR does, and onto a pipe is buffered as the pipe's IO is.
@@ -404,6 +411,7 @@ namespace IronRuby.Builtins {
                 return self;
             }
 
+            SetSignalOnEpipe(self, signalOnEpipe);
             self.Context.RedirectFileDescriptor(self.GetFileDescriptor(), source.GetFileDescriptor());
             self.SetStream(source.GetStream());
             self.Mode = source.Mode;
@@ -532,6 +540,9 @@ namespace IronRuby.Builtins {
             MutableString path = Protocols.CastToPath(toPath, pathObj);
             FlushBeforeReopen(io);
             Stream newStream = RubyFile.OpenFileStream(io.Context, path.ToString(path.Encoding.Encoding), info.Mode);
+            // O_NOFOLLOW is for this open only: MRI's fmode has no such flag, so a later reopen by
+            // path alone (ReopenMode(io.Mode)) follows a symbolic link again.
+            IOMode mode = info.Mode & ~IOMode.NoFollow;
             // reopened by path, an IO answers that path, and so does a File (MRI's rb_io_reopen
             // replaces fptr->pathv), whose #lstat then looks at the new one
             var file = io as RubyFile;
@@ -544,7 +555,7 @@ namespace IronRuby.Builtins {
             if (io.Closed) {
                 // Reopening a closed stream with a path is how it is brought back to life, so
                 // this one needs a descriptor again rather than the IOError a read would get.
-                io.Reset(newStream, info.Mode);
+                io.Reset(newStream, mode);
                 if (info.HasEncoding) {
                     io.SetEncodings(info.ExternalEncoding, info.InternalEncoding);
                 }
@@ -556,7 +567,7 @@ namespace IronRuby.Builtins {
             // writes through - or system and exec afterwards still reach the terminal.
             int native = io.KernelDescriptor;
             if (native == 1 || native == 2) {
-                var opened = new RubyIO(io.Context, newStream, info.Mode);
+                var opened = new RubyIO(io.Context, newStream, mode);
                 bool redirected;
                 try {
                     Stream ignored;
@@ -565,7 +576,7 @@ namespace IronRuby.Builtins {
                     opened.Close();
                 }
                 if (redirected) {
-                    io.Mode = info.Mode;
+                    io.Mode = mode;
                     if (info.HasEncoding) {
                         io.SetEncodings(info.ExternalEncoding, info.InternalEncoding);
                     }
@@ -578,7 +589,7 @@ namespace IronRuby.Builtins {
 
             io.Context.SetStream(io.GetFileDescriptor(), newStream);
             io.SetStream(newStream);
-            io.Mode = info.Mode;
+            io.Mode = mode;
 
             if (info.HasEncoding) {
                 io.SetEncodings(info.ExternalEncoding, info.InternalEncoding);
@@ -2099,13 +2110,7 @@ namespace IronRuby.Builtins {
         /// </summary>
         private static Exception/*!*/ TranslateWriteError(IOException/*!*/ e, RubyIO/*!*/ io) {
             if (e.HResult == DescriptorStream.EPIPE) {
-                int fd;
-                try {
-                    fd = io.KernelDescriptor;
-                } catch (Exception) {
-                    fd = -1;
-                }
-                if (fd == 1 || fd == 2) {
+                if (SignalsOnEpipe(io)) {
                     var signal = new SignalException("SIGPIPE");
                     io.Context.SetInstanceVariable(signal, RubyUtils.GetCoreStateInstanceVariableName("@__signo__"), 13);
                     io.Context.SetInstanceVariable(signal, RubyUtils.GetCoreStateInstanceVariableName("@__signm__"), MutableString.CreateAscii("SIGPIPE"));
@@ -2113,6 +2118,28 @@ namespace IronRuby.Builtins {
                 }
             }
             return TranslateStreamError(e);
+        }
+
+        // MRI's FMODE_SIGNAL_ON_EPIPE: the standard output and error streams have it, #dup copies
+        // it and #reopen takes the other IO's. Kept here once one of those has decided it.
+        private static readonly string SignalOnEpipeVariable = RubyUtils.GetCoreStateInstanceVariableName("@__signal_on_epipe__");
+
+        private static bool SignalsOnEpipe(RubyIO/*!*/ io) {
+            object value;
+            if (io.Context.TryGetInstanceVariable(io, SignalOnEpipeVariable, out value)) {
+                return value is bool && (bool)value;
+            }
+            int fd;
+            try {
+                fd = io.KernelDescriptor;
+            } catch (Exception) {
+                return false;
+            }
+            return fd == 1 || fd == 2;
+        }
+
+        private static void SetSignalOnEpipe(RubyIO/*!*/ io, bool value) {
+            io.Context.SetInstanceVariable(io, SignalOnEpipeVariable, value);
         }
 
         private static Exception/*!*/ TranslateStreamError(IOException/*!*/ e) {
@@ -2207,13 +2234,25 @@ namespace IronRuby.Builtins {
             }
             self.RequireByteReadable();
 
-            buffer = PrepareReadBuffer(self, buffer);
+            // MRI's io_read changes the buffer it is given only once the read is done: one that
+            // Thread#kill ends while it waits leaves the buffer as it was (test_read_buffer_error).
+            MutableString given = buffer;
+            if (given != null) {
+                given.RequireNotFrozen();
+            }
+            buffer = (given != null && bytes != 0) ? MutableString.CreateBinary() : PrepareReadBuffer(self, given);
             int bytesRead = self.AppendBytes(buffer, fully ? Math.Min(bytes, ReadChunk) : bytes);
             if (fully && bytesRead > 0) {
                 int more;
                 while (bytesRead < bytes && (more = self.AppendBytes(buffer, Math.Min(bytes - bytesRead, ReadChunk))) > 0) {
                     bytesRead += more;
                 }
+            }
+            if (given != null && !ReferenceEquals(given, buffer)) {
+                given.Clear();
+                given.SwitchToBytes();
+                given.Append(buffer.ConvertToBytes());
+                buffer = given;
             }
             return (bytesRead == 0 && bytes != 0) ? null : buffer;
         }

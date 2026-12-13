@@ -257,6 +257,17 @@ namespace IronRuby.Builtins {
             }
         }
 
+        /// <summary>
+        /// Whether the signal is trapped to Ruby's "DEFAULT" disposition, which for SIGINT has a handler of its own
+        /// (raise Interrupt on the main thread; the prelude installs it) and so counts for HasRubyHandler.
+        /// </summary>
+        internal static bool IsTrappedToDefault(int signal) {
+            lock (_handlers) {
+                Handler handler;
+                return _handlers.TryGetValue(signal, out handler) && IsDefault(handler.Command);
+            }
+        }
+
         /// <summary>Whether the signal was handed back to the OS with trap(signal, "SYSTEM_DEFAULT").</summary>
         internal static bool IsTrappedToSystemDefault(int signal) {
             lock (_handlers) {

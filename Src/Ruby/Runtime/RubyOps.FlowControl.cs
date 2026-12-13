@@ -501,7 +501,7 @@ namespace IronRuby.Runtime {
                 if (targetFrame == rfc) {
                     return;
                 } else {
-                    throw new MethodUnwinder(targetFrame, returnValue);
+                    throw MethodUnwinder.Break(targetFrame, returnValue);
                 }
             } else {
                 throw new LocalJumpError("break from proc-closure", "break", returnValue);
@@ -516,7 +516,7 @@ namespace IronRuby.Runtime {
             Debug.Assert(targetFrame != null);
 
             if (targetFrame.IsActiveMethod) {
-                throw new MethodUnwinder(targetFrame, returnValue);
+                throw MethodUnwinder.Break(targetFrame, returnValue);
             } else {
                 throw new LocalJumpError("break from proc-closure", "break", returnValue);
             }
@@ -525,7 +525,7 @@ namespace IronRuby.Runtime {
         private static void YieldEvalBreak(BlockParam/*!*/ blockFlowControl, object returnValue) {
             if (blockFlowControl.TargetFrame.IsActiveMethod) {
                 // do not "optimize" for current RFC, we need to unwind stack anyway
-                throw new MethodUnwinder(blockFlowControl.TargetFrame, returnValue);
+                throw MethodUnwinder.Break(blockFlowControl.TargetFrame, returnValue);
             } else {
                 throw new LocalJumpError("break from proc-closure", "break", returnValue);
             }

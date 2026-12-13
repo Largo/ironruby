@@ -94,7 +94,10 @@ namespace IronRuby.Hosting {
                         return status.Value;
                     }
                 }
-                return RunFile(Engine.CreateScriptSource(new BinaryContentProvider(program.ToArray()), "-",
+                byte[] programBytes = program.ToArray();
+                // what follows an __END__ in it is DATA, read from STDIN (RubyOps.SetDataConstant)
+                ((RubyContext)Language).StandardInputProgram = programBytes;
+                return RunFile(Engine.CreateScriptSource(new BinaryContentProvider(programBytes), "-",
                     GetSourceCodeEncoding(), SourceCodeKind.File));
             }
 
@@ -306,6 +309,10 @@ namespace IronRuby.Hosting {
                                 result["DefaultEncoding"] = encoding;
                             }
                         }
+                    } else if (c == 'i') {
+                        // -i[extension]: the rest of the word (`#!ruby -pi.bak`, test_argf's test_inplace_bug_17117)
+                        result["InplaceMode"] = word.Substring(i + 1);
+                        break;
                     } else if (c == 'd') {
                         result["DebugVariable"] = true;
                         result["Verbosity"] = 2;
@@ -335,10 +342,10 @@ namespace IronRuby.Hosting {
         }
 
         /// <summary>
-        /// Whether the switches after "ruby" on a #! line include -s, alone ("-s") or among other
-        /// single-letter flags ("-ws").
+        /// Whether the switches after "ruby" on a #! line include -s, alone ("-s"), among other
+        /// single-letter flags ("-ws") or before a switch that takes an argument ("-si.bak").
         /// </summary>
-        private static bool ShebangHasScriptSwitches(string shebang) {
+        internal static bool ShebangHasScriptSwitches(string shebang) {
             if (shebang == null) {
                 return false;
             }
@@ -350,15 +357,26 @@ namespace IronRuby.Hosting {
                 if (word.Length < 2 || word[0] != '-' || word[1] == '-') {
                     continue;
                 }
-                bool flags = true;
+                // read as ScriptLineSwitches reads the word: an -s before a switch that takes the rest
+                // of it counts (`-si.bak`, `-sKu`), an "s" inside that rest does not (`-i.bs`, `-xs`)
                 for (int i = 1; i < word.Length; i++) {
-                    if ("acdlnpsvwy".IndexOf(word[i]) < 0) {
-                        flags = false;
+                    char c = word[i];
+                    if (c == 's') {
+                        return true;
+                    } else if (c == 'K') {
+                        // -K takes one letter
+                        i++;
+                    } else if (c == 'W') {
+                        // -W takes a level (0, 1 or 2) or a :category, which is the rest of the word
+                        if (i + 1 < word.Length && word[i + 1] == ':') {
+                            break;
+                        }
+                        if (i + 1 < word.Length && word[i + 1] >= '0' && word[i + 1] <= '2') {
+                            i++;
+                        }
+                    } else if ("acdlnpvwy".IndexOf(c) < 0) {
                         break;
                     }
-                }
-                if (flags && word.IndexOf('s') > 0) {
-                    return true;
                 }
             }
             return false;

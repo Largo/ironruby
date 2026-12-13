@@ -2205,6 +2205,7 @@ class String
       __ir_initialize__(args[0])
     elsif !capacity.nil?
       clear
+      __ir_reserve__(capacity) if capacity > 0 && capacity < 0x8000_0000
     end
     force_encoding(encoding) if encoding
     self
@@ -3952,22 +3953,26 @@ class String
 
   # Appends the bytes of each argument without any encoding negotiation: an
   # Integer contributes one byte, a String contributes its bytes as they are.
+  # As MRI's rb_str_append_as_bytes, the receiver is checked first (frozen, or the chilled literal warning, whose
+  # handler may change an argument), then every argument's type, and only then are the bytes read.
+  # The check is the private one, so that a subclass's #replace is not reached before the arguments are.
   def append_as_bytes(*objects)
+    __ir_require_unfrozen__
+    return self if objects.empty?
     objects.each do |o|
-      bytes =
-        case o
-        when ::Integer then [o & 0xff].pack("C")
-        when ::String then o
-        else ::Kernel.raise(::TypeError, "wrong argument type #{o.class} (expected String or Integer)")
-        end
-      piece = bytes.dup
-      piece.force_encoding(::Encoding::BINARY) if piece.respond_to?(:force_encoding)
-      binary = dup
-      binary.force_encoding(::Encoding::BINARY) if binary.respond_to?(:force_encoding)
-      binary << piece
-      binary.force_encoding(encoding) if binary.respond_to?(:force_encoding)
-      replace(binary)
+      unless ::Integer === o || ::String === o
+        ::Kernel.raise(::TypeError, "wrong argument type #{o.class} (expected String or Integer)")
+      end
     end
+    binary = dup
+    binary.force_encoding(::Encoding::BINARY) if binary.respond_to?(:force_encoding)
+    objects.each do |o|
+      piece = ::Integer === o ? [o & 0xff].pack("C") : o.dup
+      piece.force_encoding(::Encoding::BINARY) if piece.respond_to?(:force_encoding)
+      binary << piece
+    end
+    binary.force_encoding(encoding) if binary.respond_to?(:force_encoding)
+    replace(binary)
     self
   end unless method_defined?(:append_as_bytes)
 
@@ -5083,9 +5088,12 @@ class SystemCallError
     message.to_str
   end
 
-  # The location is shown only with a message, as in MRI.
+  # The location is shown only with a message, as in MRI. syserr_initialize makes the
+  # strerror text a string in the locale encoding and appends the rest to it, so the
+  # message is US-ASCII under LANG=C unless what is appended needs another encoding.
   def self.__build_message__(default, message, location)
     text = default.dup
+    text.force_encoding(::Encoding.find("locale")) if text.ascii_only?
     unless message.nil?
       text << " @ " << location.to_s unless location.nil?
       text << " - " << message
@@ -12860,12 +12868,11 @@ class Thread
     __native_thread_id__
   end unless method_defined?(:native_thread_id)
 
+  # The operating system's id of the thread (gettid on Linux, as /proc/self/task lists it), which
+  # the thread records when it starts; a CLR thread that has not asked from itself falls back.
   def __native_thread_id__
-    if self == ::Thread.current
-      ::System::Environment.CurrentManagedThreadId
-    else
-      object_id
-    end
+    __ir_native_thread_id__ ||
+      (self == ::Thread.current ? ::System::Environment.CurrentManagedThreadId : object_id)
   end
   private :__native_thread_id__
 

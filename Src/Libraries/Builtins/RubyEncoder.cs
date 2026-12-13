@@ -1349,7 +1349,7 @@ namespace IronRuby.Builtins {
                         case 'a':
                         case 'Z':
                             count = 1;
-                            WriteString(stream, directive, ToMutableString(stringCast, GetPackArg(self, i)));
+                            WriteString(stream, directive, StringFrom(stringCast, GetPackArg(self, i), buffer));
                             break;
 
                         case 'B':
@@ -1359,7 +1359,7 @@ namespace IronRuby.Builtins {
                                 stream,
                                 directive.Count,
                                 directive.Directive == 'b',
-                                str = GetPackArg(self, i) != null ? ToMutableString(stringCast, GetPackArg(self, i)) : MutableString.FrozenEmpty
+                                str = GetPackArg(self, i) != null ? StringFrom(stringCast, GetPackArg(self, i), buffer) : MutableString.FrozenEmpty
                             );
                             break;
 
@@ -1395,7 +1395,7 @@ namespace IronRuby.Builtins {
                             // count still asks for that many nibbles, so the padding goes out.
                             object hexArg = GetPackArg(self, i);
                             if (hexArg != null) {
-                                str = ToMutableString(stringCast, hexArg);
+                                str = StringFrom(stringCast, hexArg, buffer);
                                 FromHex(stream, str, directive.Count ?? str.GetByteCount(), directive.Directive == 'h');
                             } else {
                                 FromHex(stream, MutableString.FrozenEmpty, directive.Count ?? 1, directive.Directive == 'h');
@@ -1445,7 +1445,7 @@ namespace IronRuby.Builtins {
                             if (GetPackArg(self, i) == null) {
                                 throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateImplicitConversionError("nil", "String"));
                             }
-                            WriteBase64(stream, ToMutableString(stringCast, GetPackArg(self, i)),
+                            WriteBase64(stream, StringFrom(stringCast, GetPackArg(self, i), buffer),
                                 // count 0 means a single unbroken line; 1 and 2 fall back to the default 45
                                 (directive.Count.HasValue && (directive.Count.Value > 2 || directive.Count.Value == 0)) ? directive.Count.Value : 45
                             );
@@ -1456,7 +1456,7 @@ namespace IronRuby.Builtins {
                             count = 1;
                             if (GetPackArg(self, i) != null) {
                                 var site = tosConversion.GetSite(ConvertToSAction.Make(tosConversion.Context));
-                                MutableString s = site.Target(site, GetPackArg(self, i));
+                                MutableString s = NotBuffer(site.Target(site, GetPackArg(self, i)), buffer);
                                 WritePrintedQuotable(stream, s,
                                     (directive.Count.HasValue && directive.Count.Value >= 2) ? directive.Count.Value : 72
                                 );
@@ -1467,7 +1467,7 @@ namespace IronRuby.Builtins {
                             if (GetPackArg(self, i) == null) {
                                 throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateImplicitConversionError("nil", "String"));
                             }
-                            RubyEncoder.EncodeUU(ToMutableString(stringCast, GetPackArg(self, i)).ToByteArray(), 
+                            RubyEncoder.EncodeUU(StringFrom(stringCast, GetPackArg(self, i), buffer).ToByteArray(), 
                                 (directive.Count.HasValue && directive.Count.Value > 2) ? directive.Count.Value : 45, 
                                 stream
                             );
@@ -1524,7 +1524,7 @@ namespace IronRuby.Builtins {
                             object pointerArg = GetPackArg(self, i);
                             long pointer = 0;
                             if (pointerArg != null) {
-                                MutableString target = ToMutableString(stringCast, pointerArg);
+                                MutableString target = StringFrom(stringCast, pointerArg, buffer);
                                 // 'P' points at a fixed-length structure: MRI refuses a string
                                 // shorter than the count (1 when none is given).
                                 if (target != null && directive.Directive == 'P') {
@@ -1637,6 +1637,19 @@ namespace IronRuby.Builtins {
             // at the NUL that ends the C string it thinks it is reading.
             int count = directive.Count ?? target.GetCharCount();
             return target.GetSlice(0, Math.Min(count, target.GetCharCount()));
+        }
+
+        // MRI's STR_FROM: a string directive refuses the very string it is packing into, whose
+        // bytes would change under it as the result is written.
+        private static MutableString StringFrom(ConversionStorage<MutableString>/*!*/ stringCast, object value, MutableString buffer) {
+            return NotBuffer(ToMutableString(stringCast, value), buffer);
+        }
+
+        private static MutableString NotBuffer(MutableString str, MutableString buffer) {
+            if (buffer != null && ReferenceEquals(str, buffer)) {
+                throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("cannot pack buffer object into itself"));
+            }
+            return str;
         }
 
         private static MutableString ToMutableString(ConversionStorage<MutableString>/*!*/ stringCast, object value) {

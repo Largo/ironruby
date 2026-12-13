@@ -147,7 +147,7 @@ namespace IronRuby.Builtins {
                 return null;
             }
             return new RubyArray(2) {
-                self.LocalScope.RubyContext.EncodePath(self.Dispatcher.SourcePath),
+                UnboundMethod.SourcePath(self.LocalScope.RubyContext, self.Dispatcher.SourcePath),
                 self.Dispatcher.SourceLine
             };
         }

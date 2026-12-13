@@ -897,6 +897,7 @@ namespace IronRuby.Builtins {
             };
 
             private static readonly int _eloop = RubyErrno.GetNumber("ELOOP");
+            private static readonly int _emfile = RubyErrno.GetNumber("EMFILE"), _enfile = RubyErrno.GetNumber("ENFILE");
 
             /// <summary>
             /// Lists a directory, or returns null when there is no directory to list. Like MRI's
@@ -943,6 +944,12 @@ namespace IronRuby.Builtins {
                     } catch (IOException e) {
                         if (_physicalDotDot && e.HResult == _eloop) {
                             throw MakeLoopError(path, e);
+                        }
+                        // Out of descriptors is that Errno (an IOError before), as MRI's opendir
+                        // reports it.
+                        if ((e.HResult == _emfile || e.HResult == _enfile) && _context != null &&
+                            System.IO.Path.DirectorySeparatorChar == '/') {
+                            throw RubyExceptions.CreateErrno(_context, e.HResult, ErrorPath(path));
                         }
                         throw;
                     }

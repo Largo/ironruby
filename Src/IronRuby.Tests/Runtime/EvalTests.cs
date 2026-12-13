@@ -675,6 +675,31 @@ foo
         }
 
         /// <summary>
+        /// The identifiers of eval'd source in an encoding other than UTF-8 are read in that encoding, so a
+        /// constant named by a String in it (const_set) is the one the source names (CRuby's
+        /// TestParse#test_nonascii_const_set and test_nonascii_constant).
+        /// </summary>
+        public void EvalSourceEncodingIdentifiers1() {
+            TestOutput(@"
+[""\u00de"".encode(""iso-8859-15""), ""\u{ff21}"".encode(""cp932""), ""\u{391}"".encode(""euc-jp"")].each do |n|
+  m = Module.new
+  m.const_set(n, 42)
+  p [eval(""defined?(m::#{n})""), eval(""m::#{n}"")]
+  m2 = Module.new
+  k = m2.module_eval(""class #{n}; self; end"")
+  p k.equal?(m2.const_get(n))
+end
+", @"
+[""constant"", 42]
+true
+[""constant"", 42]
+true
+[""constant"", 42]
+true
+");
+        }
+
+        /// <summary>
         /// eval of code in an ASCII-incompatible encoding is an ArgumentError, as MRI's parser has it
         /// (must_be_ascii_compatible; CRuby's TestEval#test_eval_ascii_incompatible).
         /// </summary>

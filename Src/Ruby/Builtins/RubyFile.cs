@@ -34,7 +34,7 @@ namespace IronRuby.Builtins {
         }
 
         public RubyFile(RubyContext/*!*/ context, string/*!*/ path, IOMode mode)
-            : base(context, OpenFileStream(context, path, mode), mode) {
+            : base(context, OpenFileStream(context, path, mode), mode & ~IOMode.NoFollow) {
             Path = path;
         }
 
@@ -93,6 +93,14 @@ namespace IronRuby.Builtins {
             }
             if (errno == ENOTDIR) {
                 throw RubyExceptionData.Unkept(new DirectoryNotFoundException(String.Format("Not a directory @ rb_sysopen - {0}", path)));
+            }
+        }
+
+        private static bool IsSymbolicLink(string/*!*/ path) {
+            try {
+                return new FileInfo(path).LinkTarget != null;
+            } catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is ArgumentException) {
+                return false;
             }
         }
 
@@ -193,6 +201,11 @@ namespace IronRuby.Builtins {
             if (String.IsNullOrEmpty(path)) {
                 // MRI treats the empty path as a missing file, not a bad argument.
                 throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateENOENT("No such file or directory @ rb_sysopen - {0}", path));
+            }
+
+            // open(2) with O_NOFOLLOW refuses a symbolic link as the last component
+            if ((mode & IOMode.NoFollow) != 0 && path != "NUL" && IsSymbolicLink(path)) {
+                throw RubyExceptionData.Unkept(RubyExceptions.CreateErrno(context, RubyErrno.GetNumber("ELOOP"), path, SysOpen));
             }
 
             Stream stream;

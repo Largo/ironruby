@@ -42,6 +42,10 @@ namespace IronRuby.Builtins {
         Truncate = 0x200,
         ErrorIfExists = 0x400,
 
+        // O_NOFOLLOW: opening a symbolic link is ELOOP (RubyFile.OpenFileStream). Only the open
+        // looks at it; the IO it makes does not keep it.
+        NoFollow = 0x1000,
+
         PreserveEndOfLines = 0x8000,
 
         Default = ReadOnly
@@ -106,13 +110,21 @@ namespace IronRuby.Builtins {
         }
 
         public static IOInfo Parse(RubyContext/*!*/ context, MutableString/*!*/ modeAndEncoding) {
-            if (!modeAndEncoding.IsAscii()) {
-                throw IOModeEnum.IllegalMode(modeAndEncoding.ToAsciiString());
+            // The encoding names may be anything (an unknown one is warned about and ignored), the mode may not.
+            string text = modeAndEncoding.IsAscii() ? modeAndEncoding.ToString() : null;
+            if (text == null) {
+                int colon = modeAndEncoding.IndexOf((byte)':');
+                if (colon < 0 || !modeAndEncoding.GetSlice(0, colon).IsAscii()) {
+                    throw IOModeEnum.IllegalMode(modeAndEncoding.ToAsciiString());
+                }
+                text = modeAndEncoding.ToString();
             }
-
-            string[] parts = modeAndEncoding.ToString().Split(':');
+            string[] parts = text.Split(':');
             bool textOrBinary;
             IOMode mode = IOModeEnum.Parse(parts[0], out textOrBinary);
+            if (parts.Length > 1) {
+                WarnBomWithoutUtf(context, text.Substring(parts[0].Length + 1));
+            }
             return new IOInfo(
                 mode,
                 (parts.Length > 1) ? TryParseEncoding(context, parts[1]) : null,
@@ -150,6 +162,7 @@ namespace IronRuby.Builtins {
                 throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("encoding specified twice"));
             }
 
+            WarnBomWithoutUtf(context, encoding.ToString());
             string[] parts = encoding.ToString().Split(':');
             return new IOInfo(
                 _mode,
@@ -157,6 +170,18 @@ namespace IronRuby.Builtins {
                 (parts.Length > 1) ? TryParseEncoding(context, parts[1]) : null,
                 _textOrBinarySpecified
             );
+        }
+
+        /// <summary>
+        /// MRI's rb_io_ext_int_to_encs warns of "BOM|" before an encoding that is not a UTF one,
+        /// naming the rest of the encoding string (TestIO_M17N#test_bom_non_utf). A bare "BOM|" is
+        /// no prefix (io_encname_bom_p): an unknown encoding, warned about as one.
+        /// </summary>
+        private static void WarnBomWithoutUtf(RubyContext/*!*/ context, string/*!*/ encodings) {
+            if (encodings.Length > 4 && encodings.StartsWith("BOM|", StringComparison.OrdinalIgnoreCase) &&
+                !encodings.Substring(4).StartsWith("UTF-", StringComparison.OrdinalIgnoreCase)) {
+                context.ReportWarning("BOM with non-UTF encoding " + encodings.Substring(4) + " is nonsense");
+            }
         }
 
         public static RubyEncoding TryParseEncoding(RubyContext/*!*/ context, string/*!*/ str) {
@@ -170,7 +195,9 @@ namespace IronRuby.Builtins {
             // "r:BOM|UTF-8": the encoding after the bar, which is what Psych.load_file and
             // YAML.load_file open every file with. (The byte order mark itself is not skipped
             // here; Psych's parser skips it.)
-            if (str.StartsWith("BOM|", StringComparison.OrdinalIgnoreCase)) {
+            // A bare "BOM|" is no BOM prefix (io_encname_bom_p wants a name after it): an unknown
+            // encoding "bom|".
+            if (str.Length > 4 && str.StartsWith("BOM|", StringComparison.OrdinalIgnoreCase)) {
                 str = str.Substring(4);
             }
 
@@ -439,7 +466,7 @@ namespace IronRuby.Builtins {
 
         /// <summary>
         /// The IOMode a numeric mode from Ruby - File.open(path, File::WRONLY | File::CREAT) -
-        /// stands for. Flags IronRuby has no representation for (O_NOFOLLOW, O_DIRECT, ...) are
+        /// stands for. Flags IronRuby has no representation for (O_DIRECT, ...) are
         /// dropped rather than refused, which is how the ones it already ignores behave.
         /// </summary>
         public static IOMode ToIOMode(int flags) {
@@ -452,6 +479,7 @@ namespace IronRuby.Builtins {
             if (Has(flags, CreateIfNotExists)) result |= IOMode.CreateIfNotExists;
             if (Has(flags, Truncate)) result |= IOMode.Truncate;
             if (Has(flags, ErrorIfExists)) result |= IOMode.ErrorIfExists;
+            if (Has(flags, NoFollow)) result |= IOMode.NoFollow;
             if (Has(flags, Binary)) result |= IOMode.PreserveEndOfLines;
             return result;
         }

@@ -256,6 +256,13 @@ namespace IronRuby.Builtins {
         /// reader takes the bytes, however long that is.
         /// </summary>
         public override void Write(ReadOnlySpan<byte> buffer) {
+            WriteAll(buffer, true);
+        }
+
+        // throughBuffer: a write MRI puts through its write buffer, which a later flush (or the close
+        // that does one) reports a gone reader for. MRI's syswrite is a write(2) around that buffer,
+        // so WriteOnce passes false and leaves Flush with nothing to report.
+        private void WriteAll(ReadOnlySpan<byte> buffer, bool throughBuffer) {
             // Held for the whole write, so that a non-blocking write cannot measure room this one
             // is about to take (see WriteNonBlocking).
             lock (_writeLock) {
@@ -280,6 +287,9 @@ namespace IronRuby.Builtins {
                         }
                     }
                     int written = WriteFileOnce(buffer.Slice(0, chunk), true);
+                    if (written > 0 && throughBuffer) {
+                        _wroteSinceFlush = true;
+                    }
                     buffer = buffer.Slice(written);
                 }
             }
@@ -317,7 +327,7 @@ namespace IronRuby.Builtins {
         /// #nonblock=) and calls WriteNonBlocking itself when it is set.
         /// </summary>
         public int WriteOnce(byte[]/*!*/ buffer, int offset, int count) {
-            Write(buffer, offset, count);
+            WriteAll(new ReadOnlySpan<byte>(buffer, offset, count), false);
             return count;
         }
 
@@ -479,9 +489,26 @@ namespace IronRuby.Builtins {
             }
         }
 
-        /// <summary>Nothing to do: this stream holds no buffer of its own.</summary>
+        // Whether bytes went out since the last Flush: only then can Flush report a reader that
+        // went away after them, as a flush of MRI's write buffer does (DescriptorStream does the same).
+        private volatile bool _wroteSinceFlush;
+
+        /// <summary>
+        /// This stream holds no buffer of its own: WriteFile has handed everything to the pipe already.
+        /// But MRI buffers a non-sync IO's writes, so its flush (and the close that does one) is where a
+        /// reader that has gone meanwhile shows up as EPIPE: after a write, a pipe whose other end is
+        /// closing reports it here too. With nothing written since the last flush it raises nothing.
+        /// </summary>
         public override void Flush() {
-            // Nothing is buffered here; WriteFile has handed everything to the pipe already.
+            if (_wroteSinceFlush && !_closed) {
+                bool readerGone;
+                GetWriteRoom(SafeFileHandle, out readerGone);
+                if (readerGone) {
+                    // the flag stays set, so the close after this flush reports EPIPE too, as DescriptorStream does
+                    throw new IOException("write failed", DescriptorStream.EPIPE);
+                }
+                _wroteSinceFlush = false;
+            }
         }
 
         #endregion

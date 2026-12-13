@@ -546,7 +546,9 @@ namespace IronRuby.Compiler.Ast {
             }
 
             var dispatcher = Ast.Constant(blockDispatcher, typeof(BlockDispatcher));
-            string encodedName = RubyStackTraceBuilder.EncodeMethodName(BlockFrameLabel(gen), gen.SourcePath, Location, gen.DebugMode);
+            string frameLabel = BlockFrameLabel(gen);
+            blockDispatcher.FrameLabel = frameLabel;
+            string encodedName = RubyStackTraceBuilder.EncodeMethodName(frameLabel, gen.SourcePath, Location, gen.DebugMode);
             if (iterBlock != null) {
                 iterBlock.FrameName = encodedName;
                 IronRuby.Runtime.Jit.JitIterators.Register(this, iterBlock);

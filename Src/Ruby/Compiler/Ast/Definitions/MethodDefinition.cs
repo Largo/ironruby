@@ -150,7 +150,8 @@ namespace IronRuby.Compiler.Ast {
         /// The label MRI 3.4 and later puts on a method frame: "M::C#foo" for an instance method,
         /// "M::C.foo" for a method on a module's singleton, and the bare name where there is no
         /// module to name - a singleton method of an ordinary object (including main), or a method
-        /// defined in an anonymous module.
+        /// defined in an anonymous module, or in one named only under an anonymous one
+        /// ("#<Class:0x...>::Bar"), which MRI's backtrace does not name either.
         ///
         /// The owner is only known once the method is defined, which is also when the body is
         /// compiled, so the label can be baked into the frame name along with everything else.
@@ -166,10 +167,10 @@ namespace IronRuby.Compiler.Ast {
                 // method (RubyMethodInfo.BodyModule) and gets here with Object. What does get here with main's singleton
                 // class is a singleton method of main - `def self.x', a `def' in main.instance_eval -, labelled "x".
                 RubyModule attached = cls.SingletonClassOf as RubyModule;
-                return (attached != null && attached.Name != null) ? attached.Name + "." + name : name;
+                return (attached != null && attached.HasPermanentName) ? attached.Name + "." + name : name;
             }
 
-            return (declaringModule.Name != null) ? declaringModule.Name + "#" + name : name;
+            return declaringModule.HasPermanentName ? declaringModule.Name + "#" + name : name;
         }
 
         internal MSA.LambdaExpression/*!*/ TransformBody(AstGenerator/*!*/ gen, RubyScope/*!*/ declaringScope, RubyModule/*!*/ declaringModule,

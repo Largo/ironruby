@@ -141,8 +141,30 @@ namespace IronRuby.Builtins {
                 }
             }
 
+            WarnOutdatedWrite(context, self);
             Protocols.Write(writeStorage, self, str);
             PutsEmptyLine(writeStorage, self);
+        }
+
+        /// <summary>
+        /// MRI's rb_io_writev, which rb_io_puts hands a line and its end: a #write that takes one
+        /// argument gets them one at a time, with a deprecation warning (under -w) on any receiver
+        /// but $stderr.
+        /// </summary>
+        private static void WarnOutdatedWrite(RubyContext/*!*/ context, object io) {
+            if (!(context.Verbose is bool verbose && verbose) || !context.IsWarningEnabled("deprecated") ||
+                ReferenceEquals(io, context.StandardErrorOutput)) {
+                return;
+            }
+            RubyClass immediate = context.GetImmediateClassOf(io);
+            var write = immediate.GetMethodLookup("write");
+            if (!write.Found || write.Info.GetArity() != 1) {
+                return;
+            }
+            string receiver = immediate.IsSingletonClass
+                ? context.Inspect(io).ToString() + "."
+                : context.Inspect(context.GetClassOf(io)).ToString() + "#";
+            context.ReportDeprecationWarning(receiver + "write is outdated interface which accepts just one argument");
         }
 
         [RubyMethod("puts")]

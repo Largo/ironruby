@@ -74,6 +74,12 @@ namespace IronRuby.Builtins {
                 get { return RubyUtils.GetCallSite(ref _dump, Context, "_dump", 1); }
             }
 
+            private CallSite<Func<CallSite, object, object>> _dumpData;
+
+            public CallSite<Func<CallSite, object, object>>/*!*/ DumpData {
+                get { return RubyUtils.GetCallSite(ref _dumpData, Context, "_dump_data", RubyCallSignature.WithImplicitSelf(0)); }
+            }
+
             private CallSite<Func<CallSite, object, object>> _binmode;
 
             public CallSite<Func<CallSite, object, object>>/*!*/ Binmode {
@@ -1214,6 +1220,22 @@ namespace IronRuby.Builtins {
                                 isObjectRecord = false;
                             }
 
+                            // MRI's T_DATA: an object backed by native data is a 'd' record of what its #_dump_data
+                            // (private ones too) answers - a Time subclass that aliased _dump_data to _dump and
+                            // undefined _dump, say - and with no _dump_data it cannot be dumped at all. Its instance
+                            // variables go behind an "I" wrapper, as a String's do.
+                            bool isNativeData = false;
+                            if (isObjectRecord && !isSet && !(obj is RubyProcess.Status || obj is Exception ||
+                                obj is IronRuby.StandardLibrary.Threading.RubyQueue || obj is IronRuby.StandardLibrary.Threading.RubyConditionVariable) &&
+                                !IsDumpableAsObject(theClass)) {
+                                bool ranDataCode = false;
+                                isNativeData = immediate.ResolveMethod("_dump_data", VisibilityContext.AllVisible).Found
+                                    || ObjRespondTo(_sites, immediate, obj, "_dump_data", ref ranDataCode);
+                                if (isNativeData) {
+                                    isObjectRecord = false;
+                                }
+                            }
+
                             bool writeInstanceData = !isObjectRecord && !(obj is RubyModule) &&
                                 (instanceNames.Length > 0 || NeedsEncodingIVar(encoding) || IsRuby2KeywordsHash(obj));
 
@@ -1260,12 +1282,20 @@ namespace IronRuby.Builtins {
                                 if (obj is IronRuby.StandardLibrary.Threading.RubyQueue || obj is IronRuby.StandardLibrary.Threading.RubyConditionVariable) {
                                     throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("no _dump_data is defined for class {0}", _context.GetClassDisplayName(obj)));
                                 }
-                                RequireDumpableAsObject(theClass);
-                                WriteObject(obj);
-                                if (isSet) {
-                                    WriteSetObject(setTable);
+                                if (isNativeData) {
+                                    object data = _sites.DumpData.Target(_sites.DumpData, obj);
+                                    _writer.Write((byte)'d');
+                                    TestForAnonymous(theClass);
+                                    WriteModuleName(theClass);
+                                    WriteAnObject(data);
                                 } else {
-                                    WriteIVars(obj, instanceNames, encoding);
+                                    RequireDumpableAsObject(theClass);
+                                    WriteObject(obj);
+                                    if (isSet) {
+                                        WriteSetObject(setTable);
+                                    } else {
+                                        WriteIVars(obj, instanceNames, encoding);
+                                    }
                                 }
                             }
 
@@ -1412,6 +1442,12 @@ namespace IronRuby.Builtins {
                     _string = str;
                     _symbol = sym;
                 }
+
+                /// <summary>
+                /// Encoded in an encoding that is not ASCII compatible (UTF-7, UTF-16LE): MRI's symbol then differs from the
+                /// plain one with the same characters, so `:K' in UTF-7 is not the ruby2_keywords flag.
+                /// </summary>
+                public bool IsForeign;
 
                 public string/*!*/ GetString() {
                     return _string ?? (_string = _symbol.ToString());
@@ -1785,8 +1821,13 @@ namespace IronRuby.Builtins {
             }
 
             private string/*!*/ ReadIdentifier() {
-                return ReadSymbolOrIdentifier(_reader.ReadByte(), false).GetString();
+                Symbol identifier = ReadSymbolOrIdentifier(_reader.ReadByte(), false);
+                _lastIdentifierForeign = identifier.IsForeign;
+                return identifier.GetString();
             }
+
+            // Whether the identifier ReadIdentifier read last is Symbol.IsForeign.
+            private bool _lastIdentifierForeign;
 
             // We don't want to intern identifiers unnecessarily, so we read them as CLR strings.
             private Symbol/*!*/ ReadSymbolOrIdentifier(int typeFlag, bool symbol) {
@@ -1853,6 +1894,7 @@ namespace IronRuby.Builtins {
                 } else {
                     result = new Symbol(encoding.Encoding.GetString(data, 0, data.Length), null);
                 }
+                result.IsForeign = !encoding.IsAsciiIdentity || encoding.IsDummy;
                 _symbols[slot] = result;
                 return result;
             }
@@ -1909,13 +1951,18 @@ namespace IronRuby.Builtins {
                     return ReadProcessStatus(theClass, count, objectRef);
                 }
                 if (typeof(Exception).IsAssignableFrom(type)) {
-                    // built from its attributes, which are not instance variables of the result
+                    // built from its attributes, which are not instance variables of the result; it is
+                    // in the link table before they are read, so that a cause can refer back to it
+                    var exception = (Exception)RubyUtils.CreateObject(theClass);
+                    if (objectRef >= 0) {
+                        _objects[objectRef] = exception;
+                    }
                     var attributes = new Dictionary<string, object>();
                     for (int i = 0; i < count; i++) {
                         string name = ReadIdentifier();
                         attributes[name] = ReadAnObject(false);
                     }
-                    return CreateException(theClass, attributes);
+                    return InitializeException(exception, theClass, attributes);
                 }
 
                 // The object is in the link table before its instance variables are read, so one
@@ -2049,8 +2096,7 @@ namespace IronRuby.Builtins {
                 return range;
             }
 
-            private object/*!*/ CreateException(RubyClass/*!*/ theClass, Dictionary<string, object>/*!*/ attributes) {
-                var exception = (Exception)RubyUtils.CreateObject(theClass);
+            private object/*!*/ InitializeException(Exception/*!*/ exception, RubyClass/*!*/ theClass, Dictionary<string, object>/*!*/ attributes) {
                 var data = RubyExceptionData.GetInstance(exception);
                 bool isNameError = theClass.IsSubclassOf(Context.GetClass(typeof(MemberAccessException)));
                 bool isNoMethodError = isNameError && theClass.IsSubclassOf(Context.GetClass(typeof(MissingMethodException)));
@@ -2073,7 +2119,15 @@ namespace IronRuby.Builtins {
                         case "cause":
                             var cause = pair.Value as Exception;
                             if (cause != null) {
+                                // MRI's exception_loader refuses a chain of causes that comes back
+                                // round (rb_exc_check_circular_cause), the exception itself included.
+                                var seen = new HashSet<Exception>(ReferenceEqualityComparer<Exception>.Instance) { exception };
                                 data.TrySetCause(cause);
+                                for (Exception e = cause; e != null; e = RubyExceptionData.GetInstance(e).Cause) {
+                                    if (!seen.Add(e)) {
+                                        throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateArgumentError("circular causes"));
+                                    }
+                                }
                             }
                             break;
 
@@ -2153,7 +2207,10 @@ namespace IronRuby.Builtins {
                 if (objectRef >= 0) {
                     _objects[objectRef] = obj;
                 }
-                if (!Context.ResolveMethod(obj, "_load_data", true).Found) {
+                // rb_obj_respond_to, as for _load: a #respond_to_missing? that answers for _load_data counts.
+                bool ranUserCode = false;
+                if (!Context.ResolveMethod(obj, "_load_data", true).Found
+                    && !ObjRespondTo(_sites, Context.GetImmediateClassOf(obj), obj, "_load_data", ref ranUserCode)) {
                     throw IronRuby.Runtime.RubyExceptionData.Unkept(RubyExceptions.CreateTypeError("class {0} needs to have instance method '_load_data'",
                         theClass.GetDisplayName(Context, false).ToString()));
                 }
@@ -2402,16 +2459,17 @@ namespace IronRuby.Builtins {
                 }
                 for (int i = 0; i < count; i++) {
                     string name = ReadIdentifier();
+                    bool foreign = _lastIdentifierForeign;
                     object value = ReadAnObject(false);
-                    SetIVar(obj, name, value);
+                    SetIVar(obj, name, value, foreign);
                 }
             }
 
-            private void SetIVar(object obj, string/*!*/ name, object value) {
+            private void SetIVar(object obj, string/*!*/ name, object value, bool foreignName = false) {
                 RubyEncoding encoding = ParseEncodingIVar(name, value);
                 if (encoding != null) {
                     ForceMarshalEncoding(obj, encoding);
-                } else if (name == Ruby2KeywordsIVarName) {
+                } else if (name == Ruby2KeywordsIVarName && !foreignName) {
                     // MRI's r_ivar: the flag Hash.ruby2_keywords_hash leaves, whatever its value
                     Hash hash = obj as Hash;
                     if (hash == null) {
